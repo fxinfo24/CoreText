@@ -31,3 +31,5 @@ implementation_plan.md
 # Local SQLite DB (never commit)
 backend/coretext.db
 backend/*.db
+.vercel
+.env.local

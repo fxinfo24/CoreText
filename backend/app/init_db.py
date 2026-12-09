@@ -174,17 +174,30 @@ def _migrate_user_2fa_columns(db: Session):
 
 
 def _migrate_rate_limits(db: Session):
-    """Best-effort dedupe + unique index for rate_limits(scope,key) (F-19).
+    """Best-effort schema upgrade for rate_limits (F-19).
 
-    Existing DBs may contain duplicate (scope,key) rows from the old
-    read-then-insert pattern. Collapse them (keep newest window) then create a
-    unique index if possible. Never blocks boot.
+    - Adds window_started_at (fixed-window anchor) on pre-existing tables.
+    - Collapses duplicate (scope,key) rows left by the old read-then-insert
+      pattern (keep highest id) then creates a unique index.
+    Never blocks boot.
     """
     from sqlalchemy import inspect as _inspect, text as _text
     try:
         inspector = _inspect(engine)
         if "rate_limits" not in inspector.get_table_names():
             return
+        cols = {col["name"] for col in inspector.get_columns("rate_limits")}
+        if "window_started_at" not in cols:
+            db.execute(_text("ALTER TABLE rate_limits ADD COLUMN window_started_at FLOAT"))
+            db.commit()
+            logger.info("Migrated rate_limits: added column window_started_at")
+            # Backfill anchor for existing rows so fixed-window math is valid.
+            db.execute(_text("UPDATE rate_limits SET window_started_at = last_ts WHERE window_started_at IS NULL"))
+            db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning("rate_limits window_started_at migration failed (continuing): %s", e)
+    try:
         # Collapse duplicates: keep the row with the highest id per (scope,key).
         # Works on SQLite/Postgres via a portable subselect.
         db.execute(_text("""

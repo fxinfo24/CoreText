@@ -195,10 +195,12 @@ def main():
 
 
         # 7. viewer blocked from owner-only
-        # Reset the shared per-IP login counter so the viewer's legitimate login
-        # isn't throttled by the brute-force test above (same TestClient IP).
+        # Reset shared login counters so the viewer's legitimate login isn't
+        # throttled by the brute-force test above (same TestClient IP). The
+        # account counter must go too: the 12 wrong-password attempts above
+        # now legitimately throttle the owner account (F-19, fixed window).
         sdb = SessionLocal()
-        sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login").delete()
+        sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope.in_(["login", "login_account"])).delete()
         sdb.commit()
         sdb.close()
         db = SessionLocal()
@@ -364,6 +366,72 @@ def main():
         check("audit records password_change", "password_change" in _acts, str(_acts))
     except Exception as _e:
         check("audit rows inspectable", False, repr(_e))
+    # --- Fixed-window throttle regression (2026-12-09 lockout fix) ---
+    # Old sliding window refreshed last_ts on every hit (blocked retries kept
+    # extending lockout) and _acct_rate_exceeded read a nonexistent column
+    # (account throttle always False). These exercise the new semantics
+    # against existing rows; all rate rows are cleaned up in `finally`.
+    import time as _time
+    try:
+        _now = _time.time()
+        _sdb = SessionLocal()
+        _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login").delete()
+        _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login_account").delete()
+        _sdb.commit()
+        # Account throttle row: fresh window already at the limit. Even a
+        # login attempt for this (nonexistent) account must 429 on the
+        # account scope rather than 401 (previously dead code: always 401).
+        _sdb.add(models.DBRateLimit(scope="login_account", key="smoke-fixed-window@coretext.test",
+                                     last_ts=_now, window_started_at=_now, count=10))
+        _sdb.commit()
+        _sdb.close()
+        _acc = client.post("/auth/login", json={"email": "smoke-fixed-window@coretext.test", "password": "whatever123"})
+        _sdb = SessionLocal()
+        _login_rows = _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login").all()
+        _testclient_ip = _login_rows[0].key if _login_rows else None
+        _sdb.close()
+        check("F-19 account throttle blocks at limit (429)", _acc.status_code == 429, str(_acc.status_code))
+        check("fixed-window: TestClient IP discovered for row seeding", bool(_testclient_ip), str(_testclient_ip))
+        # (b) seat the fixed-window IP row at the limit, aged 299s with a fresh hit
+        _sdb = SessionLocal()
+        _row = _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login", models.DBRateLimit.key == _testclient_ip).first()
+        if _row is None:
+            _sdb.add(models.DBRateLimit(scope="login", key=_testclient_ip, last_ts=_now - 1, window_started_at=_now - 299, count=10))
+        else:
+            _row.last_ts = _now - 1
+            _row.window_started_at = _now - 299
+            _row.count = 10
+        _sdb.commit(); _sdb.close()
+        _blocked = client.post("/auth/login", json={"email": "smoke-fixed-window@coretext.test", "password": "bad"})
+        check("fixed-window: still blocked inside window (429)", _blocked.status_code == 429, str(_blocked.status_code))
+        # Age the window past expiry WITHOUT moving last_ts: must unlock now.
+        # Use a different email so only the IP window governs this attempt.
+        _sdb = SessionLocal()
+        _row = _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login", models.DBRateLimit.key == _testclient_ip).first()
+        if _row is not None:
+            _row.window_started_at = _time.time() - 301
+        _sdb.commit(); _sdb.close()
+        _unlocked = client.post("/auth/login", json={"email": "smoke-unlock-probe@coretext.test", "password": "bad"})
+        check("fixed-window: unlocks at window expiry despite recent hit (401 not 429)", _unlocked.status_code == 401, str(_unlocked.status_code))
+        # (c) successful login clears the account-failure counter
+        _sdb = SessionLocal()
+        _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login_account", models.DBRateLimit.key == "smokeowner@coretext.test").delete()
+        _sdb.add(models.DBRateLimit(scope="login_account", key="smokeowner@coretext.test", last_ts=_time.time(), window_started_at=_time.time(), count=3))
+        _sdb.commit(); _sdb.close()
+        _ok = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass1"})
+        _left = SessionLocal()
+        _n = _left.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "login_account", models.DBRateLimit.key == "smokeowner@coretext.test").count()
+        _left.close()
+        check("successful login resets account-failure counter", _ok.status_code == 200 and _n == 0, f"status={_ok.status_code} rows_left={_n}")
+    except Exception as _e:
+        check("fixed-window throttle block executed", False, repr(_e)[:200])
+    finally:
+        try:
+            _sdb = SessionLocal()
+            _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope.in_(["login", "login_account"])).delete()
+            _sdb.commit(); _sdb.close()
+        except Exception:
+            pass
     print(f"\n=== {PASS} passed, {FAIL} failed ===")
     sys.exit(1 if FAIL else 0)
 

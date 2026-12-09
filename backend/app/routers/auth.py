@@ -68,26 +68,44 @@ def _acct_rate_exceeded(db: Session, email: str) -> bool:
 
     Only failed logins increment the account counter, so the legitimate
     owner logging in repeatedly during tests/normal use is never locked out
-    by their own successful logins.
+    by their own successful logins. Fixed window: anchored at
+    window_started_at (legacy rows: last_ts); blocked retries never extend it.
     """
     row = db.query(models.DBRateLimit).filter(
         models.DBRateLimit.scope == "login_account",
         models.DBRateLimit.key == email,
     ).first()
-    if not row or not getattr(row,'last_request_at',None):
+    if not row:
         return False
-    try:
-        started = datetime.fromisoformat(str(getattr(row,'last_request_at',None)))
-    except Exception:
+    ws = row.window_started_at if getattr(row, "window_started_at", None) else row.last_ts
+    if not ws:
         return False
-    if (datetime.utcnow() - started).total_seconds() >= LOGIN_WINDOW_SEC:
+    if time.time() - ws >= LOGIN_WINDOW_SEC:
         return False
     return (row.count or 0) >= LOGIN_LIMIT
 
 
+def _reset_account_failures(db: Session, email: str) -> None:
+    """Best-effort: clear the per-account failure counter after a successful
+    login so past typos don't keep penalising the legitimate user. Never
+    breaks login on failure."""
+    try:
+        db.query(models.DBRateLimit).filter(
+            _and(models.DBRateLimit.scope == "login_account", models.DBRateLimit.key == email)
+        ).delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool:
-    """Sliding-window check: allow `limit` hits per `window` seconds per (scope, key).
-    Returns True if the request is permitted (and records the hit)."""
+    """Fixed-window check: allow `limit` hits per `window` seconds, anchored at
+    window_started_at. Returns True if permitted (and records the hit).
+
+    Blocked attempts return False WITHOUT touching either timestamp, so
+    retries can never extend a lockout (the old sliding window refreshed
+    last_ts on every hit, letting spaced retries lock a user out forever).
+    """
     now = time.time()
     row = (
         db.query(models.DBRateLimit)
@@ -95,11 +113,13 @@ def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool
         .first()
     )
     if row is None:
-        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, count=1))
+        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, window_started_at=now, count=1))
         db.commit()
         return True
-    if now - row.last_ts >= window:
-        # Window expired — reset the counter.
+    ws = row.window_started_at if getattr(row, "window_started_at", None) else row.last_ts
+    if ws is None or now - ws >= window:
+        # Window expired (or legacy row): open a fresh fixed window.
+        row.window_started_at = now
         row.last_ts = now
         row.count = 1
         db.commit()
@@ -277,6 +297,8 @@ def login(req: schemas.LoginRequest, db: Session = Depends(get_db), request: Req
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
         )
+    # Password proven correct: clear any accumulated account-failure count.
+    _reset_account_failures(db, email)
     # Two-step login when 2FA is enabled on the account.
     if user.totp_enabled:
         if not req.totp_code:

@@ -30,6 +30,8 @@ def _client_ip(request: Request) -> str:
 
 
 def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool:
+    # Fixed window anchored at window_started_at (mirrors auth._rate_ok):
+    # blocked attempts never extend the window. Legacy rows fall back to last_ts.
     now = time.time()
     row = (
         db.query(models.DBRateLimit)
@@ -37,10 +39,12 @@ def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool
         .first()
     )
     if row is None:
-        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, count=1))
+        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, window_started_at=now, count=1))
         db.commit()
         return True
-    if now - row.last_ts >= window:
+    ws = row.window_started_at if getattr(row, "window_started_at", None) else row.last_ts
+    if ws is None or now - ws >= window:
+        row.window_started_at = now
         row.last_ts = now
         row.count = 1
         db.commit()

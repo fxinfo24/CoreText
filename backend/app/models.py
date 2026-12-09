@@ -52,6 +52,7 @@ class DBRateLimit(Base):
     scope = Column(String, nullable=False, index=True)        # 'login' | 'register'
     key = Column(String, nullable=False, index=True)          # client IP (or other id)
     last_ts = Column(Float, nullable=False)                   # epoch seconds of last hit
+    window_started_at = Column(Float, nullable=True)          # epoch seconds window opened (fixed-window anchor; legacy rows fall back to last_ts)
     count = Column(Integer, nullable=False, default=0)        # hits within the window
     __table_args__ = (UniqueConstraint("scope", "key", name="uq_rate_limits_scope_key"),)
 
