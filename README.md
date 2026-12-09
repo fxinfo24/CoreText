@@ -28,7 +28,7 @@ CoreText Executive OS is a **fully autonomous content portfolio management syste
 
 ### Live URL
 
-Production deployment: **https://coretext-eight.vercel.app**
+Production deployment: **https://coretext.vercel.app**
 
 ---
 
