@@ -54,7 +54,7 @@ export const AddSuiteModal: React.FC<AddSuiteModalProps> = ({ isOpen, onClose, o
     'w-full bg-slate-800/60 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500/50 transition-all';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-label="Add shareholder suite" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 
@@ -78,7 +78,7 @@ export const AddSuiteModal: React.FC<AddSuiteModalProps> = ({ isOpen, onClose, o
             <button
               onClick={onClose}
               className="text-slate-500 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-all"
-            >
+             aria-label="Close dialog">
               <X className="w-5 h-5" />
             </button>
           </div>

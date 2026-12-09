@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import List, Dict, Any, Optional, Literal
 
 class Token(BaseModel):
     access_token: str
@@ -37,6 +37,7 @@ class LoginResponse(BaseModel):
 class TwoFactorSetupResponse(BaseModel):
     secret: str            # base32 — show once, user enters into authenticator app
     otpauth_uri: str       # otpauth://totp/... for QR rendering
+    qr_code_data_uri: Optional[str] = None  # locally generated PNG data URI (never a third-party URL)
     issuer: str
 
 class TwoFactorVerifyRequest(BaseModel):
@@ -46,6 +47,27 @@ class TwoFactorEnableRequest(BaseModel):
     code: str             # must match current pending secret
 
 
+class TwoFactorStepUpRequest(BaseModel):
+    """Step-up re-authentication for sensitive 2FA changes (F-11).
+
+    Requires the account password AND (when 2FA is enabled) a fresh TOTP/
+    backup code, so a stolen bare session token alone cannot disable 2FA
+    or silently replace recovery codes.
+    """
+    password: str
+    code: Optional[str] = None  # TOTP or backup code; required when 2FA enabled
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(default="", min_length=8)
+
+
 class TwoFactorBackupCodesResponse(BaseModel):
     backup_codes: list[str]   # plaintext, shown ONCE — store somewhere safe
 
@@ -53,17 +75,48 @@ class TwoFactorConfirmRequest(BaseModel):
     temp_token: str
     code: str
 
+_VALID_ROLES = {"owner", "admin", "viewer"}
+_ASSIGNABLE_ROLES = {"admin", "viewer"}  # owner is pinned by OWNER_EMAIL; never assignable via API (F-20)
+
+
 class RegisterRequest(BaseModel):
-    email: str
-    password: str
-    full_name: Optional[str] = ""
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+    full_name: Optional[str] = Field(default="", max_length=200)
     role: Optional[str] = "viewer"
     invite_code: Optional[str] = None
+
+    @field_validator("role")
+    @classmethod
+    def _valid_role(cls, v):
+        if v is None:
+            return v
+        if v not in _ASSIGNABLE_ROLES:
+            raise ValueError("role must be one of: admin, viewer")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email_shape(cls, v):
+        v = (v or "").strip()
+        if "@" not in v or v.startswith("@") or v.endswith("@"):
+            raise ValueError("invalid email")
+        local, _, domain = v.partition("@")
+        if not local or "." not in domain:
+            raise ValueError("invalid email")
+        return v
 
 
 class InviteGenerateRequest(BaseModel):
     count: int = Field(default=1, ge=1, le=50)
     role: str = "viewer"  # role granted to accounts created with these codes
+
+    @field_validator("role")
+    @classmethod
+    def _valid_role(cls, v):
+        if v not in _ASSIGNABLE_ROLES:
+            raise ValueError("role must be one of: admin, viewer")
+        return v
 
 
 class InviteCodePublic(BaseModel):
@@ -82,15 +135,48 @@ class UserUpdate(BaseModel):
     email: Optional[str] = None
     full_name: Optional[str] = None
     role: Optional[str] = None
-    password: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=8)
     is_active: Optional[bool] = None
 
+    @field_validator("role")
+    @classmethod
+    def _valid_role(cls, v):
+        if v is not None and v not in _ASSIGNABLE_ROLES:
+            raise ValueError("role must be one of: admin, viewer")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email_shape(cls, v):
+        if v is None:
+            return v
+        v = v.strip()
+        if "@" not in v or "." not in v.partition("@")[2]:
+            raise ValueError("invalid email")
+        return v
+
 class UserSettings(BaseModel):
-    director_name: str = "Alexander Vance"
-    shareholder_posture: str = "Aggressive Compounder"
+    director_name: str = Field(default="Alexander Vance", max_length=200)
+    shareholder_posture: str = Field(default="Aggressive Compounder", max_length=100)
+    # Write-only on POST: empty/omitted means "keep the stored key" (see
+    # routers/sites.py). Keys are NEVER returned by GET /settings.
     openai_api_key: Optional[str] = ""
     anthropic_api_key: Optional[str] = ""
     openrouter_api_key: Optional[str] = ""
+    llm_model: str = Field(default="openai/gpt-4o-mini", max_length=200)
+    auto_execute_tier1: bool = True
+    auto_execute_tier2: bool = True
+    email_briefing_time: str = "07:00 AM"
+
+
+class UserSettingsPublic(BaseModel):
+    """Settings as returned to clients — carries NO secret key values, only
+    whether a key is configured (F-03)."""
+    director_name: str = "Alexander Vance"
+    shareholder_posture: str = "Aggressive Compounder"
+    openai_api_key_configured: bool = False
+    anthropic_api_key_configured: bool = False
+    openrouter_api_key_configured: bool = False
     llm_model: str = "openai/gpt-4o-mini"
     auto_execute_tier1: bool = True
     auto_execute_tier2: bool = True
@@ -111,9 +197,9 @@ class Site(BaseModel):
     asset_value: str
     monthly_revenue: str
     revenue_growth: str
-    topical_authority_score: int
-    geo_visibility_score: int
-    predictive_health_score: int
+    topical_authority_score: int = Field(ge=0, le=100)
+    geo_visibility_score: int = Field(ge=0, le=100)
+    predictive_health_score: int = Field(ge=0, le=100)
     layer3_memory: Layer3Memory
 
 class EmergingTopic(BaseModel):
@@ -159,13 +245,13 @@ class ContentPortfolio(BaseModel):
     site_id: str
     title: str
     cluster: str
-    demand_score: int
-    geo_score: int
-    monetization_score: int
-    comp_gap_score: int
-    authority_fit: int
+    demand_score: int = Field(ge=0, le=100)
+    geo_score: int = Field(ge=0, le=100)
+    monetization_score: int = Field(ge=0, le=100)
+    comp_gap_score: int = Field(ge=0, le=100)
+    authority_fit: int = Field(ge=0, le=100)
     time_to_result: str
-    opp_score: int
+    opp_score: int = Field(ge=0, le=100)
     proj_revenue: str
     monetization_type: str
     status: str
@@ -288,11 +374,18 @@ class ChatMessage(BaseModel):
     id: str
     sender: str  # "user" or "ai"
     text: str
-    timestamp: str
+    timestamp: str  # ISO-8601 UTC for new messages; legacy strings preserved as-is
 
 class ChatRequest(BaseModel):
-    site_id: str
-    message: str
+    site_id: str = Field(min_length=1, max_length=200)
+    message: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("message")
+    @classmethod
+    def _non_blank(cls, v):
+        if not (v or "").strip():
+            raise ValueError("message must not be blank")
+        return v
 
 class AtomizationResponse(BaseModel):
     core_title: str
@@ -308,13 +401,13 @@ class GeoAuditResponse(BaseModel):
     message: str
 
 class SiteCreate(BaseModel):
-    name: str
-    niche: str
-    url: str
-    asset_value: str = "$0"
-    monthly_revenue: str = "$0"
-    revenue_growth: str = "+0%"
-    topical_authority_score: int = 50
-    geo_visibility_score: int = 50
-    predictive_health_score: int = 50
+    name: str = Field(min_length=1, max_length=200)
+    niche: str = Field(min_length=1, max_length=200)
+    url: str = Field(min_length=1, max_length=500)
+    asset_value: str = Field(default="$0", max_length=100)
+    monthly_revenue: str = Field(default="$0", max_length=100)
+    revenue_growth: str = Field(default="+0%", max_length=50)
+    topical_authority_score: int = Field(default=50, ge=0, le=100)
+    geo_visibility_score: int = Field(default=50, ge=0, le=100)
+    predictive_health_score: int = Field(default=50, ge=0, le=100)
     layer3_memory: Optional[Layer3Memory] = None

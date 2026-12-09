@@ -2,11 +2,26 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
-from app.security import get_current_user
+from app.security import get_current_user, require_role
+from app import audit
 from typing import List
 import re
 
 router = APIRouter(tags=["Sites & Settings"])
+
+def _public_settings(row: models.DBUserSettings) -> schemas.UserSettingsPublic:
+    return schemas.UserSettingsPublic(
+        director_name=row.director_name or "Alexander Vance",
+        shareholder_posture=row.shareholder_posture or "Aggressive Compounder",
+        openai_api_key_configured=bool((row.openai_api_key or "").strip()),
+        anthropic_api_key_configured=bool((row.anthropic_api_key or "").strip()),
+        openrouter_api_key_configured=bool((row.openrouter_api_key or "").strip()),
+        llm_model=row.llm_model or "openai/gpt-4o-mini",
+        auto_execute_tier1=bool(row.auto_execute_tier1),
+        auto_execute_tier2=bool(row.auto_execute_tier2),
+        email_briefing_time=row.email_briefing_time or "07:00 AM",
+    )
+
 
 @router.get("/sites", response_model=List[schemas.Site])
 def get_all_sites(db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
@@ -21,7 +36,7 @@ def get_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser = 
     return site
 
 @router.post("/sites", response_model=schemas.Site, status_code=201)
-def create_site(payload: schemas.SiteCreate, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+def create_site(payload: schemas.SiteCreate, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     # Generate a slug-based ID from the name
     slug = re.sub(r'[^a-z0-9]+', '_', payload.name.lower()).strip('_')
     site_id = f"site_{slug}"
@@ -98,18 +113,24 @@ def create_site(payload: schemas.SiteCreate, db: Session = Depends(get_db), user
             rev_top_driver="Awaiting first content deployment"
         ))
 
+        audit.record(db, user, "site_created", target=site_id, detail=payload.name)
         db.commit()
         db.refresh(new_site)
         return new_site
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to create suite: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to create suite")
 
 @router.delete("/sites/{site_id}")
-def delete_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+def delete_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     site = db.query(models.DBSite).filter(models.DBSite.id == site_id).first()
     if not site:
         raise HTTPException(status_code=404, detail="Shareholder property asset not found")
+
+    # Never allow deleting the last remaining suite (the UI already hides
+    # this, but the API must enforce it too — F-38).
+    if db.query(models.DBSite).count() <= 1:
+        raise HTTPException(status_code=400, detail="Cannot delete the last remaining suite")
 
     # Cascade delete all related records
     db.query(models.DBLayer2Niche).filter(models.DBLayer2Niche.site_id == site_id).delete()
@@ -127,19 +148,25 @@ def delete_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser
     db.query(models.DBInterceptedTrend).filter(models.DBInterceptedTrend.site_id == site_id).delete()
     db.query(models.DBMorningBriefing).filter(models.DBMorningBriefing.site_id == site_id).delete()
     db.query(models.DBChatMessage).filter(models.DBChatMessage.site_id == site_id).delete()
+    # hive_learnings reference sites by display NAME, not id (F-38).
+    db.query(models.DBHiveLearning).filter(
+        (models.DBHiveLearning.origin_site == site.name) | (models.DBHiveLearning.target_site == site.name)
+    ).delete(synchronize_session=False)
+    audit.record(db, user, "site_deleted", target=site_id, detail=site.name)
     db.delete(site)
     db.commit()
     return {"status": "success", "message": f"Suite '{site.name}' permanently decommissioned."}
 
-@router.get("/settings", response_model=schemas.UserSettings)
+@router.get("/settings", response_model=schemas.UserSettingsPublic)
 def get_user_settings(db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
     settings = db.query(models.DBUserSettings).first()
     if not settings:
-        return schemas.UserSettings()
-    return settings
+        return schemas.UserSettingsPublic()
+    # Never return secret key values to any client (F-03).
+    return _public_settings(settings)
 
-@router.post("/settings", response_model=schemas.UserSettings)
-def update_user_settings(new_settings: schemas.UserSettings, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+@router.post("/settings", response_model=schemas.UserSettingsPublic)
+def update_user_settings(new_settings: schemas.UserSettings, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("owner"))):
     settings = db.query(models.DBUserSettings).first()
     if not settings:
         settings = models.DBUserSettings()
@@ -147,14 +174,25 @@ def update_user_settings(new_settings: schemas.UserSettings, db: Session = Depen
     
     settings.director_name = new_settings.director_name
     settings.shareholder_posture = new_settings.shareholder_posture
-    settings.openai_api_key = new_settings.openai_api_key
-    settings.anthropic_api_key = new_settings.anthropic_api_key
-    settings.openrouter_api_key = new_settings.openrouter_api_key
+    # Keys are write-only. A blank/omitted value preserves the stored key so a
+    # masked settings load cannot accidentally wipe secrets (F-03).
+    for field in ("openai_api_key", "anthropic_api_key", "openrouter_api_key"):
+        incoming = getattr(new_settings, field)
+        if incoming is None:
+            continue
+        incoming = str(incoming)
+        if incoming.strip() == "":
+            continue
+        setattr(settings, field, incoming)
     settings.llm_model = new_settings.llm_model
     settings.auto_execute_tier1 = new_settings.auto_execute_tier1
     settings.auto_execute_tier2 = new_settings.auto_execute_tier2
     settings.email_briefing_time = new_settings.email_briefing_time
-    
+
+    # Audit the change (never log key values; record only that keys were set).
+    _keys_set = [f for f in ("openai_api_key", "anthropic_api_key", "openrouter_api_key")
+                 if (getattr(new_settings, f) or "").strip()]
+    audit.record(db, user, "settings_updated", detail="keys_set=" + ",".join(_keys_set) if _keys_set else "")
     db.commit()
     db.refresh(settings)
-    return settings
+    return _public_settings(settings)

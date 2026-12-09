@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, JSON, ForeignKey, Text, Float
+from sqlalchemy import Column, Integer, String, Boolean, JSON, ForeignKey, Text, Float, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.ext.declarative import declarative_base
 from datetime import datetime
@@ -20,6 +20,8 @@ class DBUser(Base):
     # One-time recovery codes (e.g. when the authenticator is lost). Stored as a
     # JSON list of BCRYPT HASHES (never plaintext). Consumed one-by-one on use.
     totp_backup_codes = Column(Text, nullable=True, default=None)
+    # Bumped on password change to invalidate existing session JWTs (F-24).
+    token_version = Column(Integer, nullable=False, default=0)
 
 
 class DBInviteCode(Base):
@@ -51,6 +53,7 @@ class DBRateLimit(Base):
     key = Column(String, nullable=False, index=True)          # client IP (or other id)
     last_ts = Column(Float, nullable=False)                   # epoch seconds of last hit
     count = Column(Integer, nullable=False, default=0)        # hits within the window
+    __table_args__ = (UniqueConstraint("scope", "key", name="uq_rate_limits_scope_key"),)
 
 class DBUserSettings(Base):
     __tablename__ = "user_settings"
@@ -244,6 +247,17 @@ class DBMorningBriefing(Base):
     rev_pacing_target = Column(String)
     rev_rpm_alpha = Column(String)
     rev_top_driver = Column(String)
+
+class DBAuditLog(Base):
+    __tablename__ = "audit_log"
+    id = Column(Integer, primary_key=True, index=True)
+    actor_id = Column(String, nullable=True, index=True)
+    actor_email = Column(String, nullable=True)
+    action = Column(String, nullable=False, index=True)
+    target = Column(String, nullable=True)
+    detail = Column(Text, nullable=True)
+    created_at = Column(String, nullable=False, default=lambda: datetime.utcnow().isoformat(), index=True)
+
 
 class DBChatMessage(Base):
     __tablename__ = "chat_messages"

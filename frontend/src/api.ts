@@ -34,13 +34,17 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-// If the backend rejects with 401, the session is invalid — drop the token so
-// the app returns to the login screen on the next render.
+// If the backend rejects with 401, the session is invalid — drop the token and
+// notify the app so it can reset in-memory state (F-24).
+export const AUTH_INVALID_EVENT = 'coretext:auth-invalid';
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error?.response?.status === 401) {
       clearToken();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(AUTH_INVALID_EVENT));
+      }
     }
     return Promise.reject(error);
   }
@@ -69,6 +73,8 @@ export const verifyTwoFactor = async (tempToken: string, code: string): Promise<
 export interface TwoFactorSetup {
   secret: string;
   otpauth_uri: string;
+  /** Locally generated QR image (data URI). The otpauth secret never leaves the origin. */
+  qr_code_data_uri?: string;
   issuer: string;
 }
 
@@ -82,13 +88,23 @@ export const enableTwoFactor = async (code: string): Promise<{ backup_codes: str
   return res.data;
 };
 
-export const regenerateBackupCodes = async (): Promise<{ backup_codes: string[] }> => {
-  const res = await apiClient.post<{ backup_codes: string[] }>('/api/auth/2fa/backup-codes');
+export const regenerateBackupCodes = async (stepUp: { password: string; code?: string }): Promise<{ backup_codes: string[] }> => {
+  const res = await apiClient.post<{ backup_codes: string[] }>('/api/auth/2fa/backup-codes', stepUp);
   return res.data;
 };
 
-export const disableTwoFactor = async (): Promise<T.User> => {
-  const res = await apiClient.post<T.User>('/api/auth/2fa/disable');
+export const disableTwoFactor = async (stepUp: { password: string; code?: string }): Promise<T.User> => {
+  const res = await apiClient.post<T.User>('/api/auth/2fa/disable', stepUp);
+  return res.data;
+};
+
+export const updateMyProfile = async (payload: { full_name?: string; email?: string }): Promise<T.User> => {
+  const res = await apiClient.patch<T.User>('/api/auth/me', payload);
+  return res.data;
+};
+
+export const changeMyPassword = async (payload: { current_password: string; new_password: string }): Promise<T.User> => {
+  const res = await apiClient.post<T.User>('/api/auth/me/password', payload);
   return res.data;
 };
 

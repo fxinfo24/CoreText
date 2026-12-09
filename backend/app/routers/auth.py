@@ -10,15 +10,17 @@ import uuid
 import time
 from datetime import datetime
 from hashlib import sha256
-from collections import defaultdict
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
+from sqlalchemy import and_ as _and, update as _update
 
 from app.database import get_db
-from app.database import SessionLocal
 from app import models, schemas
+from app import audit
 from app.security import (
     hash_password,
+    verify_password,
     create_access_token,
     authenticate,
     get_current_user,
@@ -55,6 +57,32 @@ LOGIN_LIMIT = int(os.getenv("LOGIN_RATE_LIMIT", "10"))
 LOGIN_WINDOW_SEC = int(os.getenv("LOGIN_RATE_WINDOW", "300"))
 REG_LIMIT = int(os.getenv("REGISTER_RATE_LIMIT", "5"))
 REG_WINDOW_SEC = int(os.getenv("REGISTER_RATE_WINDOW", "600"))
+# Second-factor guesses get their own small budget per (IP, account): the
+# login throttle alone left the 5-minute temp-token window unlimited (F-07).
+TFA_VERIFY_LIMIT = int(os.getenv("TFA_VERIFY_RATE_LIMIT", "5"))
+TFA_VERIFY_WINDOW_SEC = int(os.getenv("TFA_VERIFY_RATE_WINDOW", "300"))
+
+
+def _acct_rate_exceeded(db: Session, email: str) -> bool:
+    """Pure check (no increment) for the per-account login throttle (F-19).
+
+    Only failed logins increment the account counter, so the legitimate
+    owner logging in repeatedly during tests/normal use is never locked out
+    by their own successful logins.
+    """
+    row = db.query(models.DBRateLimit).filter(
+        models.DBRateLimit.scope == "login_account",
+        models.DBRateLimit.key == email,
+    ).first()
+    if not row or not getattr(row,'last_request_at',None):
+        return False
+    try:
+        started = datetime.fromisoformat(str(getattr(row,'last_request_at',None)))
+    except Exception:
+        return False
+    if (datetime.utcnow() - started).total_seconds() >= LOGIN_WINDOW_SEC:
+        return False
+    return (row.count or 0) >= LOGIN_LIMIT
 
 
 def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool:
@@ -85,6 +113,17 @@ def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool
 
 
 def _client_ip(request: Request) -> str:
+    # Behind Vercel's proxy, request.client.host is the proxy, not the visitor
+    # (which would make every user share one counter). Prefer the headers the
+    # edge sets. Only safe because the app is only reachable via that edge;
+    # do not expose the raw function publicly. (F-19)
+    if request:
+        fwd = request.headers.get("x-forwarded-for")
+        if fwd:
+            return fwd.split(",")[0].strip()
+        real = request.headers.get("x-real-ip")
+        if real:
+            return real.strip()
     return request.client.host if (request and request.client) else "unknown"
 
 
@@ -96,6 +135,31 @@ def _hash_code(code: str) -> str:
     # Deterministic hash for invite codes (bcrypt salts randomly, so it cannot
     # be used to compare submitted codes). Codes are high-entropy random tokens.
     return sha256(code.encode("utf-8")).hexdigest()
+
+
+def _require_step_up(db: Session, user: models.DBUser, password: str, code: Optional[str]):
+    """Re-authenticate for sensitive account changes (F-11).
+
+    Always requires the current password. When 2FA is enabled, also requires a
+    fresh TOTP or backup code (backup code is consumed on success).
+    """
+    if not verify_password(password or "", user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect password")
+    if not user.totp_enabled:
+        return
+    if not code:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Two-factor code required")
+    try:
+        secret = decrypt_secret(user.totp_secret) if user.totp_secret else ""
+    except Exception:
+        secret = ""
+    if secret and verify_totp(secret, code):
+        return
+    ok, remaining = verify_backup_code(user.totp_backup_codes, code)
+    if ok:
+        user.totp_backup_codes = remaining
+        return
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid two-factor code")
 
 
 @router.post("/register", response_model=schemas.UserPublic)
@@ -116,17 +180,6 @@ def register(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="An invite code is required to register.",
         )
-    code_hash = _hash_code(req.invite_code)  # deterministic compare (not bcrypt)
-    invite = (
-        db.query(models.DBInviteCode)
-        .filter(models.DBInviteCode.code_hash == code_hash)
-        .first()
-    )
-    if not invite or invite.revoked or invite.used_by:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid, used, or revoked invite code.",
-        )
     email = _norm_email(req.email)
     if is_disposable_email(email):
         raise HTTPException(
@@ -143,6 +196,17 @@ def register(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Password must be at least 8 characters",
         )
+    code_hash = _hash_code(req.invite_code)
+    invite = (
+        db.query(models.DBInviteCode)
+        .filter(models.DBInviteCode.code_hash == code_hash)
+        .first()
+    )
+    if not invite or invite.revoked or invite.used_by:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid, used, or revoked invite code.",
+        )
     role = invite.role if invite.role in VALID_ROLES else "viewer"
     user = models.DBUser(
         id=uuid.uuid4().hex,
@@ -151,12 +215,36 @@ def register(
         full_name=req.full_name or "",
         role=role,
     )
-    db.add(user)
-    db.flush()  # assign user.id before stamping the invite
-    # Consume the invite code (single-use, traceable to the new account).
-    invite.used_by = user.id
-    invite.used_at = datetime.utcnow().isoformat()
-    db.commit()
+    try:
+        db.add(user)
+        db.flush()  # assign user.id before stamping the invite
+        # Atomic single-use redemption (F-10): only one concurrent request can
+        # flip an unused, unrevoked code to this user.
+        consumed = db.execute(
+            _update(models.DBInviteCode)
+            .where(
+                models.DBInviteCode.id == invite.id,
+                models.DBInviteCode.used_by.is_(None),
+                models.DBInviteCode.revoked.is_(False),
+            )
+            .values(used_by=user.id, used_at=datetime.utcnow().isoformat())
+        )
+        if (getattr(consumed, "rowcount", 0) or 0) != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid, used, or revoked invite code.",
+            )
+        audit.record(db, user, "register_invite", target=invite.id, detail=f"role={role}")
+        db.commit()
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        # Unique-email race or transient DB error: surface a safe conflict.
+        if db.query(models.DBUser).filter(models.DBUser.email == email).first():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists")
+        raise
     db.refresh(user)
     return _to_public(user)
 
@@ -171,8 +259,20 @@ def login(req: schemas.LoginRequest, db: Session = Depends(get_db), request: Req
             detail="Too many login attempts. Slow down and try again shortly.",
         )
     email = _norm_email(req.email)
+    # Per-account throttle (F-19): pure check here; increments happen only
+    # on authentication failure below, so successful logins never lock out
+    # the legitimate account holder.
+    if _acct_rate_exceeded(db, email):
+        _ = audit.record_safe(None, "login_failed", target=email, detail="account_throttled")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts for this account. Try again shortly.",
+        )
     user = authenticate(db, email, req.password)
     if not user:
+        # Record the failure against this account's counter (drives F-19).
+        _rate_ok(db, "login_account", email, LOGIN_LIMIT, LOGIN_WINDOW_SEC)
+        audit.record_safe(None, "login_failed", target=email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -211,6 +311,59 @@ def me(user: models.DBUser = Depends(get_current_user)):
     return _to_public(user)
 
 
+@router.patch("/me", response_model=schemas.UserPublic)
+def update_me(
+    req: schemas.ProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.DBUser = Depends(get_current_user),
+):
+    """Self profile: non-owners may update their own name/email (F-24/F-26).
+
+    Role/active are never changeable here. Email changes are disposable-blocked
+    and uniqueness-checked; the pinned owner email cannot be taken over.
+    """
+    user = db.query(models.DBUser).filter(models.DBUser.id == current_user.id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if req.full_name is not None:
+        user.full_name = req.full_name[:200]
+    if req.email is not None:
+        email = _norm_email(req.email)
+        if is_protected_owner(email) and email != user.email:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Owner email is reserved")
+        if is_disposable_email(email):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Disposable email not allowed")
+        clash = db.query(models.DBUser).filter(models.DBUser.email == email, models.DBUser.id != user.id).first()
+        if clash:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already in use")
+        user.email = email
+    audit.record(db, user, "profile_update")
+    db.commit()
+    db.refresh(user)
+    return _to_public(user)
+
+
+@router.post("/me/password", response_model=schemas.UserPublic)
+def change_my_password(
+    req: schemas.PasswordChangeRequest,
+    db: Session = Depends(get_db),
+    current_user: models.DBUser = Depends(get_current_user),
+):
+    user = db.query(models.DBUser).filter(models.DBUser.id == current_user.id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not verify_password(req.current_password or "", user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect current password")
+    if len(req.new_password) < 8:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Password must be at least 8 characters")
+    user.hashed_password = hash_password(req.new_password)
+    user.token_version = (getattr(user, "token_version", 0) or 0) + 1
+    audit.record(db, user, "password_change")
+    db.commit()
+    db.refresh(user)
+    return _to_public(user)
+
+
 # --- Two-Factor Authentication (TOTP) ----------------------------------------
 # Each user manages 2FA on their OWN account. The TOTP secret is encrypted at
 # rest (FERNET_KEY); it is never returned in plaintext after initial setup.
@@ -232,9 +385,22 @@ def tfa_setup(current_user: models.DBUser = Depends(get_current_user), db: Sessi
     user.totp_secret = encrypt_secret(secret)
     user.totp_enabled = False
     db.commit()
+    # Generate the QR image locally: the otpauth URI contains the shared
+    # secret and must never be sent to a third-party QR service (F-05).
+    qr_data_uri = None
+    try:
+        import base64 as _b64
+        import io as _io
+        import qrcode as _qr
+        buf = _io.BytesIO()
+        _qr.make(totp_provisioning_uri(user.email, secret)).save(buf, format="PNG")
+        qr_data_uri = "data:image/png;base64," + _b64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        qr_data_uri = None
     return schemas.TwoFactorSetupResponse(
         secret=secret,
         otpauth_uri=totp_provisioning_uri(user.email, secret),
+        qr_code_data_uri=qr_data_uri,
         issuer=TOTP_ISSUER,
     )
 
@@ -271,42 +437,65 @@ def tfa_enable(
 
 @router.post("/2fa/backup-codes", response_model=schemas.TwoFactorBackupCodesResponse)
 def tfa_regen_backup_codes(
+    req: schemas.TwoFactorStepUpRequest,
     current_user: models.DBUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Regenerate backup codes. Old codes are invalidated. New codes shown ONCE."""
+    """Regenerate backup codes. Old codes are invalidated. New codes shown ONCE.
+
+    Step-up auth required (F-11): password + current 2FA code, so a stolen bare
+    session token cannot rotate recovery codes.
+    """
     user = db.query(models.DBUser).filter(models.DBUser.id == current_user.id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if not user.totp_enabled:
         raise HTTPException(status_code=400, detail="Enable 2FA before generating backup codes")
+    _require_step_up(db, user, req.password, req.code)
     codes = generate_backup_codes(10)
     user.totp_backup_codes = hash_backup_codes(codes)
+    audit.record(db, user, "2fa_backup_codes_regenerated")
     db.commit()
     return schemas.TwoFactorBackupCodesResponse(backup_codes=codes)
 
 
 @router.post("/2fa/disable", response_model=schemas.UserPublic)
-def tfa_disable(current_user: models.DBUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def tfa_disable(
+    req: schemas.TwoFactorStepUpRequest,
+    current_user: models.DBUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     user = db.query(models.DBUser).filter(models.DBUser.id == current_user.id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if not user.totp_enabled:
         raise HTTPException(status_code=400, detail="2FA is not enabled on this account")
+    _require_step_up(db, user, req.password, req.code)
     user.totp_enabled = False
     user.totp_secret = None
     user.totp_backup_codes = None
+    audit.record(db, user, "2fa_disabled")
     db.commit()
-    fresh = SessionLocal().query(models.DBUser).filter(models.DBUser.id == user.id).first()
-    return _to_public(fresh)
+    db.refresh(user)
+    return _to_public(user)
 
 
 @router.post("/2fa/verify", response_model=schemas.LoginResponse)
-def tfa_verify(req: schemas.TwoFactorConfirmRequest, db: Session = Depends(get_db)):
-    """Second step of login: exchange (temp_token + code) for a real JWT."""
+def tfa_verify(req: schemas.TwoFactorConfirmRequest, db: Session = Depends(get_db), request: Request = None):
+    """Second step of login: exchange (temp_token + code) for a real JWT.
+
+    Throttled per (IP, account) so a leaked/issued temp token cannot be used
+    for unlimited 6-digit guesses within its 5-minute life (F-07).
+    """
     payload = decode_temp_token(req.temp_token)
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid or expired login session")
+    throttle_key = f"{_client_ip(request)}|{payload.get('sub')}"
+    if not _rate_ok(db, "tfa_verify", throttle_key, TFA_VERIFY_LIMIT, TFA_VERIFY_WINDOW_SEC):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many two-factor attempts. Wait a few minutes and sign in again.",
+        )
     user = db.query(models.DBUser).filter(models.DBUser.id == payload.get("sub")).first()
     if not user or not user.is_active or not user.totp_enabled:
         raise HTTPException(status_code=401, detail="Account state changed; please sign in again")
@@ -320,10 +509,13 @@ def tfa_verify(req: schemas.TwoFactorConfirmRequest, db: Session = Depends(get_d
         ok, remaining = verify_backup_code(user.totp_backup_codes, req.code)
         if ok:
             user.totp_backup_codes = remaining
+            audit.record(db, user, "login_2fa_backup_code_used")
             db.commit()
             code_ok = True
     if not code_ok:
+        audit.record_safe(user, "login_2fa_failed", target=user.email)
         raise HTTPException(status_code=401, detail="Invalid two-factor code")
+    audit.record_safe(user, "login_2fa_ok", target=user.email)
     return schemas.LoginResponse(access_token=create_access_token(user))
 
 
@@ -365,6 +557,7 @@ def create_user(
         role=role,
     )
     db.add(user)
+    audit.record(db, owner, "user_created", target=user.id, detail=f"role={role}")
     db.commit()
     db.refresh(user)
     return _to_public(user)
@@ -404,8 +597,10 @@ def update_user(
         if len(payload.password) < 8:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Password must be at least 8 characters")
         user.hashed_password = hash_password(payload.password)
+        user.token_version = (getattr(user, "token_version", 0) or 0) + 1
     if payload.is_active is not None:
         user.is_active = payload.is_active
+    audit.record(db, owner, "user_updated", target=user.id)
     db.commit()
     db.refresh(user)
     return _to_public(user)
@@ -425,6 +620,7 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete your own account")
     if is_protected_owner(user.email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The owner account cannot be deleted")
+    audit.record(db, owner, "user_deleted", target=user.id, detail=user.email)
     db.delete(user)
     db.commit()
     return {"status": "success", "message": f"User {user.email} removed"}
@@ -453,6 +649,7 @@ def create_invites(
             created_by=owner.id,
         )
         db.add(code)
+        audit.record(db, owner, "invite_created", target=code.id, detail=f"role={role}")
         db.flush()
         # Return the raw code ONLY here; it is never stored or listed again.
         created.append(schemas.InviteCodePublic(
@@ -507,6 +704,7 @@ def revoke_invite(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Code already used; cannot revoke")
     code.revoked = True
     code.revoked_at = datetime.utcnow().isoformat()
+    audit.record(db, owner, "invite_revoked", target=code.id)
     db.commit()
     return {"status": "success", "message": f"Invite code {invite_id} revoked"}
 

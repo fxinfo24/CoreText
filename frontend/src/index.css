@@ -24,6 +24,19 @@
   background: #334155;
 }
 
+/* Server/LLM HTML styling (F-27): the @tailwindcss/typography plugin is not
+   installed, so `prose` was a no-op. This small local rule styles the
+   sanitized AI HTML allow-list (h4/p/ul/ol/li/strong/em/code). */
+.ai-prose h4 { font-size: 0.8rem; font-weight: 700; color: #e2e8f0; margin: 0.4rem 0 0.25rem; }
+.ai-prose p { margin: 0.3rem 0; }
+.ai-prose ul, .ai-prose ol { margin: 0.3rem 0 0.3rem 1.1rem; }
+.ai-prose ul { list-style: disc; }
+.ai-prose ol { list-style: decimal; }
+.ai-prose li { margin: 0.15rem 0; }
+.ai-prose strong { color: #f1f5f9; font-weight: 700; }
+.ai-prose em { color: #cbd5e1; }
+.ai-prose code { background: rgba(148,163,184,.18); padding: 0 .3rem; border-radius: .25rem; font-family: ui-monospace, monospace; }
+
 .glass-panel {
   background: rgba(15, 23, 42, 0.75);
   backdrop-filter: blur(12px);

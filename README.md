@@ -158,9 +158,9 @@ npm run dev                        # Starts at http://localhost:3000
 
 ### 4. Sign In
 
-Default dev credentials (change in production):
-- **Owner:** Set `OWNER_EMAIL` + `OWNER_PASSWORD` in env (owner is pinned to `fxinfo24@gmail.com`)
-- **Admin:** `admin@coretext.local` / `changeme123` (seeded by `INITIAL_ADMIN_EMAIL`/`INITIAL_ADMIN_PASSWORD`)
+Credentials are provisioned via environment variables — none are published here:
+- **Owner:** Set `OWNER_EMAIL` + a strong `OWNER_PASSWORD` in env on every deployment.
+- **Content admin (optional):** Set `INITIAL_ADMIN_EMAIL` + `INITIAL_ADMIN_PASSWORD`. In production the app seeds **no** account if these are unset.
 - Sign in at `http://localhost:3000`, or the production URL
 
 ---
@@ -176,8 +176,8 @@ Default dev credentials (change in production):
 | `OWNER_EMAIL` | Yes | Pinned super-admin email (default: `fxinfo24@gmail.com`) |
 | `OWNER_PASSWORD` | Strongly | Owner's login password (set once on every boot) |
 | `FERNET_KEY` | ✅ 2FA | 32-byte url-safe base64 for encrypting TOTP secrets at rest |
-| `INITIAL_ADMIN_EMAIL` | Recommended | Content admin email (default: `admin@coretext.local`) |
-| `INITIAL_ADMIN_PASSWORD` | Recommended | Content admin password (default: `changeme123`) |
+| `INITIAL_ADMIN_EMAIL` | Recommended (prod) | Content admin email; no production seed if unset |
+| `INITIAL_ADMIN_PASSWORD` | Recommended (prod) | Content admin password; set a strong unique value |
 | `CORS_ORIGINS` | Prod | Comma-separated allowed origins |
 | `OPENROUTER_API_KEY` | Optional | For live LLM via Settings UI (or paste in-app) |
 

@@ -2,10 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
-from app.security import get_current_user
+from app.security import get_current_user, require_role
 from app.ai_engine import atomize_brief
+from app import audit
 from typing import List
-import random
 
 router = APIRouter(tags=["Content Opportunity Portfolio"])
 
@@ -15,16 +15,17 @@ def get_portfolios(site_id: str, db: Session = Depends(get_db), user: models.DBU
     return items
 
 @router.post("/portfolios/recalculate/{site_id}", response_model=List[schemas.ContentPortfolio])
-def recalculate_portfolios(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+def recalculate_portfolios(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     items = db.query(models.DBContentPortfolio).filter(models.DBContentPortfolio.site_id == site_id).all()
-    
-    # Give a +3 to +5 point multi-signal lift to simulate live algorithmic re-indexing
+
+    # Honest no-op (F-14): no external re-indexing signal exists, so scores
+    # are NEVER mutated here (previously random lifts were fabricated).
     for item in items:
-        lift = random.randint(2, 5)
-        item.opp_score = min(100, item.opp_score + lift)
-        item.demand_score = min(100, item.demand_score + random.randint(1, 3))
-        item.monetization_score = min(100, item.monetization_score + random.randint(1, 2))
-        
+        item.opp_score = max(0, min(100, item.opp_score or 0))
+        item.demand_score = max(0, min(100, item.demand_score or 0))
+        item.monetization_score = max(0, min(100, item.monetization_score or 0))
+
+    audit.record(db, user, "portfolio_recalculate_simulated", target=site_id)
     db.commit()
     return items
 
@@ -32,7 +33,7 @@ class AtomizeRequest(schemas.BaseModel):
     portfolio_id: str
 
 @router.post("/portfolios/atomize", response_model=schemas.AtomizationResponse)
-def atomize_portfolio(req: AtomizeRequest, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+def atomize_portfolio(req: AtomizeRequest, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     item = db.query(models.DBContentPortfolio).filter(models.DBContentPortfolio.id == req.portfolio_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Content portfolio asset not found")

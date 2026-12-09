@@ -1,9 +1,13 @@
 export interface UserSettings {
   director_name: string;
   shareholder_posture: string;
+  // Write-only: never returned by GET /settings. Blank on save keeps the stored key.
   openai_api_key?: string;
   anthropic_api_key?: string;
   openrouter_api_key?: string;
+  openai_api_key_configured?: boolean;
+  anthropic_api_key_configured?: boolean;
+  openrouter_api_key_configured?: boolean;
   llm_model: string;
   auto_execute_tier1: boolean;
   auto_execute_tier2: boolean;

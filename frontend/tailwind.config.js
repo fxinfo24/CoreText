@@ -3,6 +3,7 @@ export default {
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
+    "../backend/app/**/*.py",
   ],
   darkMode: 'class',
   theme: {

@@ -74,6 +74,20 @@ export const App: React.FC = () => {
     restore();
   }, []);
 
+  // Any 401 from the API means the session is invalid/expired — reset in-memory
+  // state so protected data is not left on screen (F-24).
+  useEffect(() => {
+    const onInvalid = () => {
+      setCurrentUser(null);
+      setSites([]);
+      setActiveSite(null);
+      setSettings(null);
+      setShowLogin(false);
+    };
+    window.addEventListener(api.AUTH_INVALID_EVENT, onInvalid);
+    return () => window.removeEventListener(api.AUTH_INVALID_EVENT, onInvalid);
+  }, []);
+
   // Initial boot (only once authenticated)
   useEffect(() => {
     if (!currentUser) return;

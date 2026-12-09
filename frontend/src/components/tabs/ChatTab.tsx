@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import DOMPurify from 'dompurify';
 import { Send, Brain, Sparkles, User, MessageSquare } from 'lucide-react';
+
+// AI/LLM output is untrusted: sanitize against a formatting allow-list before
+// it reaches dangerouslySetInnerHTML (server also sanitizes with bleach).
+const ALLOWED_TAGS = ['h4', 'p', 'ul', 'ol', 'li', 'div', 'span', 'strong', 'em', 'code', 'br'];
+const sanitizeAiHtml = (html: string): string =>
+  DOMPurify.sanitize(html, { ALLOWED_TAGS, ALLOWED_ATTR: ['class'] });
 import * as T from '../../types';
 
 interface ChatTabProps {
@@ -23,8 +30,11 @@ export const ChatTab: React.FC<ChatTabProps> = ({ messages, onSendMessage, activ
 
     setInputText('');
     setTransmitting(true);
-    await onSendMessage(text);
-    setTransmitting(false);
+    try {
+      await onSendMessage(text);
+    } finally {
+      setTransmitting(false);
+    }
   };
 
   return (
@@ -103,7 +113,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({ messages, onSendMessage, activ
                   {isUser ? (
                     <p className="font-medium whitespace-pre-wrap">{msg.text}</p>
                   ) : (
-                    <div className="prose prose-invert max-w-none text-xs leading-relaxed" dangerouslySetInnerHTML={{ __html: msg.text }} />
+                    <div className="ai-prose max-w-none text-xs leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitizeAiHtml(msg.text) }} />
                   )}
                   <span className={`block text-[10px] text-right pt-1 font-mono ${isUser ? 'text-indigo-200' : 'text-slate-500'}`}>
                     {msg.timestamp}

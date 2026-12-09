@@ -1,7 +1,36 @@
 import os
+import html
 import json
+import logging
 from typing import Dict, Any, List, Optional
 from app import schemas
+
+log = logging.getLogger(__name__)
+
+
+def _esc(value) -> str:
+    """Escape a value interpolated into server-built HTML (F-04)."""
+    return html.escape(str(value), quote=True)
+
+
+def sanitize_html(raw: str) -> str:
+    """Strip everything except a small allow-list of formatting tags/classes
+    from AI/LLM-produced HTML before it is stored and rendered (F-04).
+    Server-side defense-in-depth; the frontend sanitizes again with DOMPurify."""
+    if not raw:
+        return raw
+    try:
+        import bleach
+        return bleach.clean(
+            raw,
+            tags=["h4", "p", "ul", "ol", "li", "div", "span", "strong", "em", "code", "br"],
+            attributes={"*": ["class"]},
+            strip=True,
+        )
+    except Exception:
+        # Never store the raw provider HTML if the sanitizer is unavailable:
+        # escaping makes it inert (visible markup text, no execution).
+        return html.escape(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -51,7 +80,7 @@ def _chat_via_openrouter(api_key: str, model: str, system: str, user: str,
         )
         return resp.choices[0].message.content.strip(), None
     except Exception as e:
-        print(f"[ai_engine] OpenRouter call failed: {type(e).__name__}: {e}")
+        log.warning("OpenRouter call failed: %s: %s", type(e).__name__, _safe_err(e))
         return None, f"{type(e).__name__}: {_safe_err(e)}"
 
 
@@ -71,7 +100,7 @@ def _chat_via_openai(api_key: str, system: str, user: str, max_tokens: int = 120
         )
         return resp.choices[0].message.content.strip(), None
     except Exception as e:
-        print(f"[ai_engine] OpenAI call failed: {e}")
+        log.warning("OpenAI call failed: %s", _safe_err(e))
         return None, f"{type(e).__name__}: {_safe_err(e)}"
 
 
@@ -88,7 +117,7 @@ def _chat_via_anthropic(api_key: str, system: str, user: str, max_tokens: int = 
         )
         return resp.content[0].text.strip(), None
     except Exception as e:
-        print(f"[ai_engine] Anthropic call failed: {e}")
+        log.warning("Anthropic call failed: %s", _safe_err(e))
         return None, f"{type(e).__name__}: {_safe_err(e)}"
 
 
@@ -137,7 +166,7 @@ def generate_chat_reply(site_name: str, user_query: str,
         openai_key, anthropic_key, openrouter_key, llm_model,
     )
     if llm:
-        return llm
+        return sanitize_html(llm)
     # No real reply obtained. If a key was configured we want to be honest about
     # the failure and show the actual provider error (never the secret key).
     if has_key:
@@ -145,9 +174,9 @@ def generate_chat_reply(site_name: str, user_query: str,
         return (
             f"<h4 class='text-base font-bold text-rose-400 border-b border-slate-800 pb-2'>"
             f"Co-Director Offline — LLM Call Failed</h4>"
-            f"<p class='text-slate-300'>A model key was configured (model: <code>{llm_model}</code>) "
+            f"<p class='text-slate-300'>A model key was configured (model: <code>{_esc(llm_model)}</code>) "
             f"but the provider did not return a reply.</p>"
-            f"<p class='text-xs text-slate-400 mt-2 font-mono'>{err_detail}</p>"
+            f"<p class='text-xs text-slate-400 mt-2 font-mono'>{_esc(err_detail)}</p>"
             f"<p class='text-xs text-slate-400 mt-2'>Common causes: invalid/revoked key, "
             f"model unavailable on your tier, or rate limit (free tier: 20 RPM). "
             f"Re-check the key in Settings and Save again.</p>"
@@ -161,7 +190,7 @@ def _templated_chat_reply(site_name: str, user_query: str) -> str:
     if "transition" in lower or "product reviews" in lower:
         return (
             f"<h4 class='text-base font-bold text-slate-100 border-b border-slate-800 pb-2'>6-Month Strategic Transition Roadmap: Informational to Product Reviews</h4>"
-            f"<p class='text-slate-300'>To maximize revenue compounding on <strong>{site_name}</strong> without diluting existing topical authority moats, we must deploy a disciplined three-phase institutional pivot:</p>"
+            f"<p class='text-slate-300'>To maximize revenue compounding on <strong>{_esc(site_name)}</strong> without diluting existing topical authority moats, we must deploy a disciplined three-phase institutional pivot:</p>"
             f"<div class='space-y-2 mt-3'>"
             f"  <div class='p-3 bg-slate-950 rounded-xl border border-slate-800'>"
             f"    <strong class='text-emerald-400 block text-xs'>Phase 1 (Months 1-2): Inject Comparison Blocks in Existing Pillars</strong>"
@@ -190,7 +219,7 @@ def _templated_chat_reply(site_name: str, user_query: str) -> str:
     elif "october" in lower or "digital product" in lower:
         return (
             f"<h4 class='text-base font-bold text-purple-400 border-b border-slate-800 pb-2'>October Digital Product Launch Blueprint: Compound Pure Margin</h4>"
-            f"<p class='text-slate-300'>Launching a proprietary digital asset by October 2026 is the ultimate Shareholder move. Here is your reverse-engineered 99-day demand buildup sequence for <strong>{site_name}</strong>:</p>"
+            f"<p class='text-slate-300'>Launching a proprietary digital asset by October 2026 is the ultimate Shareholder move. Here is your reverse-engineered 99-day demand buildup sequence for <strong>{_esc(site_name)}</strong>:</p>"
             f"<div class='space-y-2 mt-3'>"
             f"  <div class='p-3 bg-slate-950 rounded-xl border border-slate-800'>"
             f"    <strong class='text-amber-400 block text-xs'>July Sprint (Audience Validation & Email Magnets)</strong>"
@@ -209,7 +238,7 @@ def _templated_chat_reply(site_name: str, user_query: str) -> str:
     else:
         return (
             f"<h4 class='text-base font-bold text-slate-100 border-b border-slate-800 pb-2'>Shareholder Strategic Synthesis</h4>"
-            f"<p class='text-slate-300'>I have ingested your directive regarding: <em class='text-indigo-300'>\"{user_query}\"</em> for <strong>{site_name}</strong>.</p>"
+            f"<p class='text-slate-300'>I have ingested your directive regarding: <em class='text-indigo-300'>\"{_esc(user_query)}\"</em> for <strong>{_esc(site_name)}</strong>.</p>"
             f"<p class='text-xs text-slate-400 mt-2'>Based on our active Layer 3 Site Posture and Layer 2 Niche Velocity, this represents an exceptional compounding opportunity. I have drafted a custom 5-article structural brief and queued the necessary Tier 1 autonomous sitemap webhooks to execute this with zero operational friction.</p>"
         )
 
@@ -247,7 +276,7 @@ def atomize_brief(core_title: str, cluster: str,
                 podcast=data.get("podcast", ""),
             )
         except Exception as e:
-            print(f"[ai_engine] atomize JSON parse failed: {e}; using template")
+            log.warning("atomize JSON parse failed: %s; using template", _safe_err(e))
     # Fallback to templated blueprint.
     return _templated_atomize(core_title, cluster, prefix)
 

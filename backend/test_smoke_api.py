@@ -134,6 +134,15 @@ def main():
                   last.get("sender") == "ai" and len(last.get("text", "")) > 50,
                   str(last)[:80])
 
+        # 6a2. F-04: hostile chat input must not be stored as executable HTML.
+        xss = client.post("/chat", json={"site_id": "site_fintech",
+                                         "message": "<script>alert(1)</script> hello"},
+                          headers=H)
+        xlast = xss.json()[-1] if xss.status_code == 200 and xss.json() else {}
+        check("chat XSS payload escaped/sanitized",
+              "<script>alert(1)</script>" not in xlast.get("text", ""),
+              xlast.get("text", "")[:100])
+
         # 6b. Settings persistence: POST an OpenRouter key + model, GET it back.
         # Regression guard: a prior bug dropped openrouter_api_key/llm_model on save.
         set_payload = {
@@ -151,8 +160,23 @@ def main():
         check("POST /settings -> 200", sp.status_code == 200, str(sp.status_code))
         got = client.get("/settings", headers=H)
         gj = got.json() if got.status_code == 200 else {}
-        check("settings roundtrip openrouter_api_key", gj.get("openrouter_api_key") == set_payload["openrouter_api_key"], gj.get("openrouter_api_key", "<None>")[:12] + "...")
+        # F-03: keys are write-only now — GET must never echo the raw secret.
+        check("settings GET never returns raw key",
+              set_payload["openrouter_api_key"] not in got.text and gj.get("openrouter_api_key") is None,
+              got.text[:120])
+        check("settings configured flag set",
+              gj.get("openrouter_api_key_configured") is True,
+              str(gj.get("openrouter_api_key_configured")))
         check("settings roundtrip llm_model", gj.get("llm_model") == set_payload["llm_model"], gj.get("llm_model"))
+        # F-03: blank key on save preserves the stored key (masked-load safe).
+        empty_payload = dict(set_payload)
+        empty_payload["openrouter_api_key"] = ""
+        client.post("/settings", json=empty_payload, headers=H)
+        got2 = client.get("/settings", headers=H)
+        gj2 = got2.json() if got2.status_code == 200 else {}
+        check("blank key preserves stored key",
+              gj2.get("openrouter_api_key_configured") is True,
+              str(gj2.get("openrouter_api_key_configured")))
 
         # 6c. Login brute-force throttle — persistent (DB-backed) limiter.
         # Default LOGIN_LIMIT=10 in 300s. Clear any prior login-scope counters
@@ -193,6 +217,22 @@ def main():
             vu = client.get("/auth/users", headers=vh)
             check("viewer GET /auth/users -> 403", vu.status_code == 403,
                   str(vu.status_code))
+            # F-02/F-03: viewer is read-only — mutations and settings writes 403,
+            # settings reads are masked.
+            vs = client.get("/settings", headers=vh)
+            check("viewer GET /settings -> 200 masked",
+                  vs.status_code == 200 and "sk-or-REGRESSIONTEST" not in vs.text and vs.json().get("openrouter_api_key") is None,
+                  vs.text[:100])
+            check("viewer POST /settings -> 403",
+                  client.post("/settings", json=set_payload, headers=vh).status_code == 403)
+            check("viewer POST /sites -> 403",
+                  client.post("/sites", json={"name": "Viewer Site", "niche": "x", "url": "https://example.com"}, headers=vh).status_code == 403)
+            check("viewer DELETE /sites/{id} -> 403",
+                  client.delete("/sites/site_fintech", headers=vh).status_code == 403)
+            check("viewer POST /chat -> 403",
+                  client.post("/chat", json={"site_id": "site_fintech", "message": "hi"}, headers=vh).status_code == 403)
+            check("viewer POST /monetization/capture -> 403",
+                  client.post("/monetization/capture/whatever", headers=vh).status_code == 403)
 
         # 8. Two-Factor Authentication (TOTP) end-to-end gate behavior.
         # NOTE: SQLite-under-TestClient connection reuse can show a stale
@@ -202,6 +242,9 @@ def main():
         setup = client.post("/auth/2fa/setup", headers=H)
         check("2fa setup -> 200", setup.status_code == 200, str(setup.status_code))
         secret = setup.json().get("secret", "")
+        check("2fa setup returns local QR data URI (F-05)",
+              str(setup.json().get("qr_code_data_uri", "")).startswith("data:image/png"),
+              str(setup.json().get("qr_code_data_uri"))[:40])
         code = _pyotp.TOTP(secret).now()
         en = client.post("/auth/2fa/enable", json={"code": code}, headers=H)
         check("2fa enable -> 200", en.status_code == 200, str(en.status_code))
@@ -213,13 +256,31 @@ def main():
         check("2fa: login returns totp_required", lj.get("totp_required") is True, str(lj.get("totp_required")))
         check("2fa: login does NOT return token yet", lj.get("access_token") is None, str(bool(lj.get("access_token"))))
         tt = lj.get("temp_token")
-        # Wrong code rejected.
-        bad = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": "000000"})
-        check("2fa: wrong code -> 401", bad.status_code == 401, str(bad.status_code))
+        # F-01 regression: the pending-2FA token must NOT work as a session token.
+        tb = client.get("/auth/me", headers={"Authorization": f"Bearer {tt}"})
+        check("2fa: temp token NOT a session token (F-01)", tb.status_code == 401,
+              str(tb.status_code))
+        # Wrong codes rejected, and verification is throttled (F-07).
+        codes = []
+        for _ in range(6):
+            rr = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": "000000"})
+            codes.append(rr.status_code)
+        check("2fa: wrong code -> 401", codes[0] == 401, str(codes))
+        check("2fa verify throttled -> 429 after limit (F-07)", codes[-1] == 429, str(codes))
+        # Reset the verify counter so the success-path checks below are not throttled.
+        sdb = SessionLocal()
+        sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "tfa_verify").delete()
+        sdb.commit()
+        sdb.close()
         # Correct code yields a real token.
         good = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": _pyotp.TOTP(secret).now()})
         check("2fa: correct code -> token", good.status_code == 200 and bool(good.json().get("access_token")),
               str(good.status_code))
+        # Reset the verify counter again before the backup-code sequence.
+        sdb = SessionLocal()
+        sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "tfa_verify").delete()
+        sdb.commit()
+        sdb.close()
         # A backup code also logs you in, and is single-use.
         lr = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass1"})
         tt = lr.json().get("temp_token")
@@ -230,10 +291,12 @@ def main():
         tt = lr.json().get("temp_token")
         vb2 = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": bk[0]})
         check("2fa: backup code single-use (reuse -> 401)", vb2.status_code == 401, str(vb2.status_code))
-        # Regenerating invalidates the old batch.
-        rg = client.post("/auth/2fa/backup-codes", headers=H)
+        # Regenerating invalidates the old batch (requires step-up: password + current code, F-11).
+        bad_step = client.post("/auth/2fa/backup-codes", headers=H, json={"password": "wrong"})
+        check("2fa regen wrong password -> 401", bad_step.status_code == 401, str(bad_step.status_code))
+        rg = client.post("/auth/2fa/backup-codes", headers=H, json={"password": "ownerpass1", "code": _pyotp.TOTP(secret).now()})
         check("2fa regenerate -> 10 new codes", rg.status_code == 200 and len((rg.json().get("backup_codes") or [])) == 10,
-              str(rg.status_code))
+              str(rg.status_code) + " " + str(rg.json()))
         lr = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass1"})
         tt = lr.json().get("temp_token")
         vold = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": bk[1]})
@@ -244,11 +307,63 @@ def main():
         vnew = client.post("/auth/2fa/verify", json={"temp_token": tt, "code": nk[0]})
         check("2fa: new backup code works", vnew.status_code == 200 and bool(vnew.json().get("access_token")),
               str(vnew.status_code))
-        # Disable 2FA again so the account returns to single-factor.
-        dis = client.post("/auth/2fa/disable", headers=H)
+        # Disable 2FA again so the account returns to single-factor (step-up required).
+        bad_dis = client.post("/auth/2fa/disable", headers=H, json={"password": "ownerpass1"})
+        check("2fa disable missing code -> 401", bad_dis.status_code == 401, str(bad_dis.status_code))
+        dis = client.post("/auth/2fa/disable", headers=H, json={"password": "ownerpass1", "code": _pyotp.TOTP(secret).now()})
         check("2fa disable -> 200", dis.status_code == 200, str(dis.status_code))
         lr2 = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass1"})
         check("2fa off: login returns token directly", bool(lr2.json().get("access_token")), str(lr2.status_code))
+    # --- F-24 token revocation, F-20 owner-via-API, F-38 last-site guard, audit (2026-12-09) ---
+    H0 = {"Authorization": f"Bearer {subprocess_token}"} if False else None
+    # owner role via API must be rejected
+    r_owner_viewer = client.get("/auth/me", headers=H)
+    own_email = r_owner_viewer.json().get("email") if r_owner_viewer.status_code == 200 else None
+    if own_email:
+        bad_role = client.post("/auth/users", headers=H, json={"email": "wannabe@coretext.test", "password": "password123", "role": "owner"})
+        check("F-20 owner role via API rejected (422)", bad_role.status_code == 422, str(bad_role.status_code))
+        bad_inv = client.post("/auth/invites", headers=H, json={"count": 1, "role": "owner"})
+        check("F-20 owner invite role rejected (422)", bad_inv.status_code == 422, str(bad_inv.status_code))
+    # F-24: change password revokes the token used to change it
+    pre_token = H["Authorization"].split(" ", 1)[1]
+    pre_sites = client.get("/sites/", headers=H)
+    sites_now = pre_sites.json() if pre_sites.status_code == 200 else []
+    if pre_sites.status_code == 200 and len(sites_now) >= 1:
+        only_id = sites_now[0]["id"]
+        # delete all but keep one, then try deleting the last one
+        for extra in sites_now[1:]:
+            client.delete(f"/sites/{extra['id']}", headers=H)
+        last_del = client.delete(f"/sites/{only_id}", headers=H)
+        check("F-38 last suite delete blocked (400)", last_del.status_code == 400, str(last_del.status_code))
+    pwchange = client.post("/auth/me/password", headers=H, json={"current_password": "ownerpass1", "new_password": "ownerpass2"})
+    check("F-24 password change ok", pwchange.status_code == 200, str(pwchange.status_code))
+    old_tok_me = client.get("/auth/me", headers=H)
+    check("F-24 old token revoked after password change (401)", old_tok_me.status_code == 401, str(old_tok_me.status_code))
+    relogin = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass2"})
+    new_tok = relogin.json().get("access_token") or ""
+    check("F-24 re-login with new password works", relogin.status_code == 200 and bool(new_tok), str(relogin.status_code))
+    H = {"Authorization": f"Bearer {new_tok}"}
+    back = client.post("/auth/me/password", headers=H, json={"current_password": "ownerpass2", "new_password": "ownerpass1"})
+    check("F-24 password restored for later checks", back.status_code == 200, str(back.status_code))
+    relogin2 = client.post("/auth/login", json={"email": "smokeowner@coretext.test", "password": "ownerpass1"})
+    fresh = relogin2.json().get("access_token") or ""
+    if fresh:
+        H = {"Authorization": f"Bearer {fresh}"}
+    # audit rows exist for site/settings/password actions
+    import os as _os
+    _dburl = _os.environ.get("DATABASE_URL", "")
+    check("audit: DB available for inspection", bool(_dburl), _dburl[:30])
+    try:
+        import sqlite3 as _sq
+        _path = _dburl.replace("sqlite:///", "")
+        _con = _sq.connect(_path)
+        _n = _con.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+        _acts = [r[0] for r in _con.execute("SELECT DISTINCT action FROM audit_log").fetchall()]
+        _con.close()
+        check("audit rows present", _n >= 1, f"rows={_n}")
+        check("audit records password_change", "password_change" in _acts, str(_acts))
+    except Exception as _e:
+        check("audit rows inspectable", False, repr(_e))
     print(f"\n=== {PASS} passed, {FAIL} failed ===")
     sys.exit(1 if FAIL else 0)
 

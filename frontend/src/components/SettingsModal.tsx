@@ -23,11 +23,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
   // --- 2FA (TOTP) state ---
   const [tfaBusy, setTfaBusy] = useState(false);
   const [tfaError, setTfaError] = useState<string | null>(null);
-  const [tfaSetup, setTfaSetup] = useState<{ secret: string; otpauth_uri: string; issuer: string } | null>(null);
+  const [tfaSetup, setTfaSetup] = useState<{ secret: string; otpauth_uri: string; qr_code_data_uri?: string; issuer: string } | null>(null);
   const [tfaCode, setTfaCode] = useState('');
   // One-time backup / recovery codes, shown EXACTLY ONCE by the backend.
   const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [codesCopied, setCodesCopied] = useState(false);
+  // Step-up re-auth required for disable/regen (F-11).
+  const [stepUpPassword, setStepUpPassword] = useState('');
+  const [stepUpCode, setStepUpCode] = useState('');
 
   const totpEnabled = !!currentUser?.totp_enabled;
 
@@ -64,11 +67,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
 
   const regenBackupCodes = async () => {
     setTfaError(null);
+    if (!stepUpPassword) { setTfaError('Enter your password (and a current 2FA code) to regenerate backup codes.'); return; }
     setTfaBusy(true);
     try {
-      const res = await api.regenerateBackupCodes();
+      const res = await api.regenerateBackupCodes({ password: stepUpPassword, code: stepUpCode || undefined });
       setBackupCodes(res.backup_codes || []);
       setCodesCopied(false);
+      setStepUpPassword(''); setStepUpCode('');
     } catch (e: any) {
       setTfaError(e?.response?.data?.detail || 'Failed to regenerate backup codes');
     } finally {
@@ -95,11 +100,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
 
   const disable2FA = async () => {
     setTfaError(null);
+    if (!stepUpPassword) { setTfaError('Enter your password (and a current 2FA code) to disable 2FA.'); return; }
     setTfaBusy(true);
     try {
-      await api.disableTwoFactor();
+      await api.disableTwoFactor({ password: stepUpPassword, code: stepUpCode || undefined });
       setBackupCodes(null);
       setCodesCopied(false);
+      setStepUpPassword(''); setStepUpCode('');
       window.location.reload();
     } catch (e: any) {
       setTfaError(e?.response?.data?.detail || 'Failed to disable 2FA');
@@ -139,7 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+    <div role="dialog" aria-modal="true" aria-label="CoreText settings" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl text-left">
         
         {/* Top Header */}
@@ -150,7 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
             </span>
             <h3 className="text-lg sm:text-xl font-bold text-white tracking-tight">Shareholder Command Preferences</h3>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-all shrink-0">
+          <button onClick={onClose} className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-all shrink-0" aria-label="Close dialog">
             <X className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
         </div>
@@ -187,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
             </label>
             <input
               type="password"
-              placeholder="sk-proj-..."
+              placeholder={settings.openai_api_key_configured ? "Configured — leave blank to keep current key" : "sk-proj-..."}
               value={openaiKey}
               onChange={(e) => setOpenaiKey(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
@@ -204,7 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
             </label>
             <input
               type="password"
-              placeholder="sk-ant-..."
+              placeholder={settings.anthropic_api_key_configured ? "Configured — leave blank to keep current key" : "sk-ant-..."}
               value={anthropicKey}
               onChange={(e) => setAnthropicKey(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 text-slate-100 font-mono focus:outline-none focus:border-indigo-500"
@@ -218,7 +225,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
             </label>
             <input
               type="password"
-              placeholder="sk-or-..."
+              placeholder={settings.openrouter_api_key_configured ? "Configured — leave blank to keep current key" : "sk-or-..."}
               value={openrouterKey}
               onChange={(e) => setOpenrouterKey(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
@@ -288,8 +295,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
               </div>
             ) : totpEnabled ? (
               <div className="space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between bg-slate-950 border border-emerald-800/60 rounded-2xl px-4 py-3 gap-2 sm:gap-0">
-                  <span className="text-xs text-emerald-300 font-semibold">
+                <div className="bg-slate-950 border border-emerald-800/60 rounded-2xl px-4 py-3 space-y-3">
+                  <span className="text-xs text-emerald-300 font-semibold block">
                     ✓ Enabled — your account is protected by a TOTP code.
                     {typeof currentUser?.backup_codes_remaining === 'number' && (
                       <span className="block text-[10px] text-slate-400 mt-0.5">
@@ -297,21 +304,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
                       </span>
                     )}
                   </span>
-                  <div className="flex flex-col sm:flex-row sm:space-x-2 space-y-1.5 sm:space-y-0 shrink-0">
-                    <button
-                      onClick={regenBackupCodes}
-                      disabled={tfaBusy}
-                      className="text-xs text-amber-300 hover:text-amber-200 border border-amber-800/60 rounded-xl px-3 py-1.5 disabled:opacity-50 text-center sm:text-left"
-                    >
-                      New recovery codes
-                    </button>
-                    <button
-                      onClick={disable2FA}
-                      disabled={tfaBusy}
-                      className="text-xs text-red-300 hover:text-red-200 border border-red-800/60 rounded-xl px-3 py-1.5 disabled:opacity-50 text-center sm:text-left"
-                    >
-                      Disable
-                    </button>
+                  <p className="text-[10px] text-slate-500">To regenerate codes or disable 2FA, confirm your password and a current 2FA/backup code (step-up).</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input type="password" placeholder="Current password" value={stepUpPassword} onChange={(e)=>setStepUpPassword(e.target.value)} className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-xs" />
+                    <input type="text" inputMode="numeric" placeholder="2FA / backup code" value={stepUpCode} onChange={(e)=>setStepUpCode(e.target.value)} className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-xs font-mono" />
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:space-x-2 space-y-1.5 sm:space-y-0">
+                    <button onClick={regenBackupCodes} disabled={tfaBusy} className="text-xs text-amber-300 hover:text-amber-200 border border-amber-800/60 rounded-xl px-3 py-1.5 disabled:opacity-50 text-center sm:text-left">New recovery codes</button>
+                    <button onClick={disable2FA} disabled={tfaBusy} className="text-xs text-red-300 hover:text-red-200 border border-red-800/60 rounded-xl px-3 py-1.5 disabled:opacity-50 text-center sm:text-left">Disable</button>
                   </div>
                 </div>
               </div>
@@ -320,11 +320,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
                             <p className="text-[11px] text-slate-400">
                               Scan this QR with Google Authenticator / 1Password / Authy, then enter the 6-digit code to confirm.
                             </p>
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(tfaSetup.otpauth_uri)}`}
-                  alt="2FA QR code"
-                  className="w-32 h-32 sm:w-40 sm:h-40 rounded-xl bg-white mx-auto"
-                />
+                {tfaSetup.qr_code_data_uri ? (
+                  <img
+                    src={tfaSetup.qr_code_data_uri}
+                    alt="2FA QR code"
+                    className="w-32 h-32 sm:w-40 sm:h-40 rounded-xl bg-white mx-auto"
+                  />
+                ) : (
+                  <p className="text-[11px] text-amber-300 text-center">
+                    QR image unavailable — enter the manual key below into your authenticator app.
+                  </p>
+                )}
                 <div className="text-center">
                   <span className="text-[10px] text-slate-500">Manual key:</span>
                   <code className="block text-xs text-indigo-300 font-mono break-all mt-0.5">{tfaSetup.secret}</code>

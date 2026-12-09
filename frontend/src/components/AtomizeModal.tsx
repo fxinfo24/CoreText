@@ -13,7 +13,7 @@ export const AtomizeModal: React.FC<AtomizeModalProps> = ({ isOpen, onClose, dat
   if (!isOpen || !data) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+    <div role="dialog" aria-modal="true" aria-label="Atomize opportunity" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl text-left">
         
         {/* Top Bar */}
@@ -27,7 +27,7 @@ export const AtomizeModal: React.FC<AtomizeModalProps> = ({ isOpen, onClose, dat
               Topical Cluster: {data.cluster}
             </span>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-all">
+          <button onClick={onClose} className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-all" aria-label="Close dialog">
             <X className="w-6 h-6" />
           </button>
         </div>
@@ -35,7 +35,7 @@ export const AtomizeModal: React.FC<AtomizeModalProps> = ({ isOpen, onClose, dat
         {/* Studio Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs">
           <p className="text-slate-300 leading-relaxed font-medium">
-            Here are your 6 fully realized Multi-Format Content Atoms, autonomously structured from the core strategic brief. Review the channel variations below and distribute them directly to your live API sitemap webhooks.
+            Here are your 6 fully realized Multi-Format Content Atoms, autonomously structured from the core strategic brief. Review the channel variations below and review/copy them. 'Mark as prepared' is a simulated in-app action (no external webhook is called).
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -112,7 +112,7 @@ export const AtomizeModal: React.FC<AtomizeModalProps> = ({ isOpen, onClose, dat
             className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-black text-sm px-8 py-3.5 rounded-2xl shadow-lg shadow-indigo-500/25 flex items-center space-x-2 transition-all transform hover:-translate-y-0.5"
           >
             <Send className="w-4 h-4 text-indigo-100" />
-            <span>Auto-Distribute Across All 6 Webhooks</span>
+            <span>Mark as prepared (simulated)</span>
           </button>
         </div>
 

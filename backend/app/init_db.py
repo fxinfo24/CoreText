@@ -1,5 +1,8 @@
+import logging
 import os
 import uuid
+
+logger = logging.getLogger(__name__)
 import secrets
 
 from sqlalchemy.orm import Session
@@ -22,6 +25,17 @@ def _seed_admin(db: Session):
     # compete with (and block promotion of) the real pinned owner.
     email = os.getenv("INITIAL_ADMIN_EMAIL", "admin@coretext.local").strip().lower()
     password = os.getenv("INITIAL_ADMIN_PASSWORD", "changeme123")
+    # Fail closed in production: never (re)create an account with a built-in
+    # default password on a deployed instance (F-06). Production detection:
+    # Vercel sets VERCEL_ENV=production; APP_ENV=production also works.
+    is_prod = (
+        os.getenv("VERCEL_ENV") == "production"
+        or os.getenv("APP_ENV", "").strip().lower() == "production"
+        or os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+    )
+    if is_prod and not os.getenv("INITIAL_ADMIN_EMAIL"):
+        logger.info("Production: skipping default admin seed (set INITIAL_ADMIN_EMAIL/PASSWORD to seed a content admin).")
+        return
     existing = db.query(models.DBUser).filter(models.DBUser.email == email).first()
     if existing:
         return
@@ -35,12 +49,9 @@ def _seed_admin(db: Session):
     db.add(admin)
     db.commit()
     if os.getenv("INITIAL_ADMIN_EMAIL") is None:
-        print(
-            "⚠️  Seeded DEV owner admin@coretext.local / changeme123 — "
-            "set INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD for production."
-        )
+        logger.warning("Seeded DEV admin account (email from env/defaults) — set INITIAL_ADMIN_EMAIL + INITIAL_ADMIN_PASSWORD for production. Credentials are intentionally not logged (F-21).")
     else:
-        print(f"Seeded owner account: {email}")
+        logger.info("Seeded admin account: %s", email)
 
 
 def _ensure_owner(db: Session):
@@ -61,7 +72,7 @@ def _ensure_owner(db: Session):
         if u and u.role != ROLE_OWNER:
             u.role = ROLE_OWNER
             db.commit()
-            print(f"Promoted pinned owner account: {email}")
+            logger.info("Promoted pinned owner account: %s", email)
     # 1b) Demote any OTHER account that is still 'owner'.
     for email in OWNER_EMAILS:
         others = (
@@ -74,7 +85,7 @@ def _ensure_owner(db: Session):
             o.role = "admin"
         if others:
             db.commit()
-            print(f"Demoted {len(others)} competing owner account(s) to admin")
+            logger.info("Demoted %s competing owner account(s) to admin", len(others))
     # 2) If a genuine owner now exists (pinned or otherwise), nothing else to do.
     owner = db.query(models.DBUser).filter(models.DBUser.role == ROLE_OWNER).first()
     if not owner:
@@ -84,7 +95,7 @@ def _ensure_owner(db: Session):
             if u:
                 u.role = ROLE_OWNER
                 db.commit()
-                print(f"Promoted pinned owner account: {email}")
+                logger.info("Promoted pinned owner account: %s", email)
                 owner = u
                 break
             pw = secrets.token_urlsafe(12)
@@ -97,8 +108,9 @@ def _ensure_owner(db: Session):
             )
             db.add(u)
             db.commit()
-            print(f"Created pinned owner account {email} with one-time setup password: {pw}")
-            print(">>> To set a known password, add OWNER_PASSWORD to Vercel env and redeploy.")
+            # Never log the generated password (F-21): in prod it lands in
+            # function logs readable by anyone with platform access.
+            logger.warning("Created pinned owner account %s with a one-time setup password (not logged; see F-21). Set OWNER_PASSWORD in the environment and redeploy to use a known password.", email)
             owner = u
             break
     # 4) Apply a known password if the owner specified one via env (Vercel-friendly,
@@ -107,7 +119,7 @@ def _ensure_owner(db: Session):
     if owner and owner_pw:
         owner.hashed_password = hash_password(owner_pw)
         db.commit()
-        print(f"Owner password set from OWNER_PASSWORD env (email: {owner.email})")
+        logger.info("Owner password set from OWNER_PASSWORD env (email: %s)", owner.email)
 
 
 def _migrate_settings_columns(db: Session):
@@ -127,19 +139,17 @@ def _migrate_settings_columns(db: Session):
             try:
                 db.execute(_text(f"ALTER TABLE user_settings ADD COLUMN {col} {col_type}"))
                 db.commit()
-                print(f"Migrated user_settings: added column {col}")
+                logger.info("Migrated user_settings: added column %s", col)
             except Exception as e:
                 db.rollback()
-                print(f"[init_db] column migration for {col} failed (continuing): {e}")
+                logger.warning("column migration for %s failed (continuing): %s", col, e)
 
 
 def _migrate_user_2fa_columns(db: Session):
-    """Add 2FA (TOTP) columns to the users table introduced after first deploy.
+    """Add 2FA (TOTP) + token revocation columns to users introduced after first deploy.
 
-    create_all does NOT add new columns to existing tables, so the 2FA patch
-    (73fa4d8, ff0c5b5) broke login on any DB that was seeded before those
-    columns existed — PostgreSQL throws "column not found" -> 500.
-    Uses SQLAlchemy reflection (inspect) for Postgres + SQLite compatibility.
+    create_all does NOT add new columns to existing tables. Uses SQLAlchemy
+    reflection (inspect) for Postgres + SQLite compatibility.
     """
     from sqlalchemy import inspect as _inspect, text as _text
     inspector = _inspect(engine)
@@ -148,17 +158,76 @@ def _migrate_user_2fa_columns(db: Session):
         "totp_secret": "TEXT",
         "totp_enabled": "BOOLEAN DEFAULT FALSE",
         "totp_backup_codes": "TEXT",
+        # F-24: bump on password change to invalidate existing JWT sessions.
+        "token_version": "INTEGER DEFAULT 0",
     }
     for col, col_type in needed.items():
         if col not in existing:
             try:
                 db.execute(_text(f"ALTER TABLE users ADD COLUMN {col} {col_type}"))
                 db.commit()
-                print(f"Migrated users: added column {col}")
+                logger.info("Migrated users: added column %s", col)
             except Exception as e:
                 db.rollback()
-                print(f"[init_db] column migration for {col} failed (continuing): {e}")
+                logger.warning("column migration for %s failed (continuing): %s", col, e)
 
+
+
+def _migrate_rate_limits(db: Session):
+    """Best-effort dedupe + unique index for rate_limits(scope,key) (F-19).
+
+    Existing DBs may contain duplicate (scope,key) rows from the old
+    read-then-insert pattern. Collapse them (keep newest window) then create a
+    unique index if possible. Never blocks boot.
+    """
+    from sqlalchemy import inspect as _inspect, text as _text
+    try:
+        inspector = _inspect(engine)
+        if "rate_limits" not in inspector.get_table_names():
+            return
+        # Collapse duplicates: keep the row with the highest id per (scope,key).
+        # Works on SQLite/Postgres via a portable subselect.
+        db.execute(_text("""
+            DELETE FROM rate_limits
+            WHERE id NOT IN (
+                SELECT MAX(id) FROM rate_limits GROUP BY scope, key
+            )
+        """))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning("rate_limits dedupe failed (continuing): %s", e)
+    try:
+        db.execute(_text("CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_limits_scope_key ON rate_limits(scope, key)"))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        # Postgres <9.5 / some dialects may not support IF NOT EXISTS the same way; ignore.
+        logger.warning("rate_limits unique index creation skipped: %s", e)
+
+
+def _ensure_settings_singleton(db: Session):
+    """Guarantee at most one DBUserSettings row (F-09).
+
+    Legacy/concurrent boots could create duplicates; every reader uses
+    .first() so extra rows silently diverge. Keep the lowest-id row, backfill
+    empty key/model fields from later rows, delete the rest. Idempotent.
+    """
+    try:
+        rows = db.query(models.DBUserSettings).order_by(models.DBUserSettings.id.asc()).all()
+        if len(rows) <= 1:
+            return
+        keep = rows[0]
+        for extra in rows[1:]:
+            for field in ("openai_api_key", "anthropic_api_key", "openrouter_api_key", "llm_model"):
+                if not (getattr(keep, field) or "").strip() and (getattr(extra, field) or "").strip():
+                    setattr(keep, field, getattr(extra, field))
+            db.delete(extra)
+        db.commit()
+        logger.info("settings singleton: merged %s duplicate row(s)", len(rows) - 1)
+    except Exception:
+        db.rollback()
+        logger.warning("settings singleton dedupe failed (continuing)", exc_info=True)
 
 def init_database():
     models.Base.metadata.create_all(bind=engine)
@@ -170,6 +239,8 @@ def init_database():
     # 2FA columns (totp_secret, totp_enabled, totp_backup_codes) were added in
     # 73fa4d8/ff0c5b5 — they don't exist on pre-2FA DBs, causing login to 500.
     _migrate_user_2fa_columns(db)
+    _migrate_rate_limits(db)
+    _ensure_settings_singleton(db)
     # --- Seed initial owner user (idempotent) ---
     _seed_admin(db)
     # --- Guarantee a super-admin exists (upgrade path for old 'admin' accounts) ---
@@ -189,7 +260,7 @@ def init_database():
         db.close()
         return
 
-    print("Seeding CoreText Executive OS demo dataset (shareholder suites + signals)...")
+    logger.info("Seeding demo dataset (shareholder suites + signals)...")
 
     # Seed User Settings
     settings = models.DBUserSettings(
@@ -518,7 +589,7 @@ def init_database():
 
     db.commit()
     db.close()
-    print("Flawless database seed complete!")
+    logger.info("Demo seed complete")
 
 if __name__ == "__main__":
     init_database()

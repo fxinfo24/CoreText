@@ -15,15 +15,25 @@ echo "=================================================================="
 echo "⚡ Checking Python FastAPI environment (http://localhost:8000) ..."
 cd "$CORETEXT_DIR/backend"
 
+# Self-heal a broken venv (dangling interpreters after moving machines).
+WEIRD=false
+if [ -d ".venv" ] && [ ! -x ".venv/bin/python" ] && [ ! -e ".venv/bin/python" ]; then WEIRD=true; fi
+if [ -d ".venv" ] && [ ! -x ".venv/bin/python" ] && [ -L ".venv/bin/python" ]; then WEIRD=true; fi
+if [ "$WEIRD" = "true" ] && [ -d ".venv" ] && [ ! -x ".venv/bin/python" ]; then
+  echo "🛠️ .venv interpreter not executable; recreating..."
+  rm -rf .venv
+fi
 if [ ! -d ".venv" ]; then
   echo "🛠️ Creating Python virtual environment and installing backend packages..."
   python3 -m venv .venv
   ./.venv/bin/pip install --upgrade pip
   ./.venv/bin/pip install -r requirements.txt
 fi
+PYBIN="./.venv/bin/python"
+[ -x "$PYBIN" ] || PYBIN="./.venv/bin/python3"
 
 echo "⚡ Launching Python FastAPI server in background..."
-./.venv/bin/python3 run.py &
+"$PYBIN" run.py &
 FASTAPI_PID=$!
 
 # Wait 3 seconds for backend boot

@@ -44,7 +44,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
   useEffect(() => {
     if (isOpen) {
       setError(null);
-      load();
+      if (isOwner) load();
+      else {
+        // Non-owner: allow editing own profile only (F-26).
+        setUsers([currentUser]);
+      }
     }
   }, [isOpen]);
 
@@ -66,23 +70,42 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
     setError(null);
     try {
       if (editing === 'new') {
+        if (!draft.password || draft.password.length < 8) {
+          setError('Password must be at least 8 characters');
+          return;
+        }
         await api.createUser({
           email: draft.email,
-          password: draft.password || 'abcdefgh', // backend enforces >=8; surface error if empty
+          password: draft.password,
           full_name: draft.full_name,
           role: draft.role,
         });
         setToast('User created');
       } else if (editing) {
-        const payload: any = {
-          email: draft.email,
-          full_name: draft.full_name,
-          role: draft.role,
-          is_active: draft.is_active,
-        };
-        if (draft.password) payload.password = draft.password;
-        await api.updateUser(editing, payload);
-        setToast(editing === currentUser.id ? 'Your profile updated' : 'User updated');
+        // Non-owner edits only their own profile via the self endpoints (F-26).
+        if (!isOwner) {
+          await api.updateMyProfile({ email: draft.email, full_name: draft.full_name });
+          if (draft.password) {
+            // Self password change requires current password; prompt inline.
+            const current = window.prompt('Enter your current password to confirm the password change:');
+            if (!current) {
+              setError('Current password required to change password.');
+              return;
+            }
+            await api.changeMyPassword({ current_password: current, new_password: draft.password });
+          }
+          setToast('Your profile updated');
+        } else {
+          const payload: any = {
+            email: draft.email,
+            full_name: draft.full_name,
+            role: draft.role,
+            is_active: draft.is_active,
+          };
+          if (draft.password) payload.password = draft.password;
+          await api.updateUser(editing, payload);
+          setToast(editing === currentUser.id ? 'Your profile updated' : 'User updated');
+        }
       }
       setEditing(null);
       await load();
@@ -104,14 +127,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div role="dialog" aria-modal="true" aria-label="User management" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between">
           <div>
             <span className="text-[10px] font-black text-indigo-400 uppercase tracking-widest block mb-0.5">CoreText Access Control</span>
             <h3 className="text-lg font-bold text-white tracking-tight">{isOwner ? 'Shareholder User Directory' : 'My Profile'}</h3>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white text-2xl leading-none">×</button>
+          <button onClick={onClose} className="text-slate-400 hover:text-white text-2xl leading-none" aria-label="Close dialog">×</button>
         </div>
 
         <div className="p-6 space-y-4">
