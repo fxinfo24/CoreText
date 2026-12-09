@@ -5,9 +5,18 @@ from sqlalchemy.orm import sessionmaker
 
 # If a Neon Postgres URL is provided, use it. Otherwise, default to local SQLite.
 SQLALCHEMY_DATABASE_URL = os.getenv(
-    "DATABASE_URL", 
-    "sqlite:///./coretext.db"
+    "DATABASE_URL",
+    "sqlite:///./coretext.db",
 )
+
+# Normalize common Postgres URL schemes to the installed driver (psycopg2).
+# - "postgres://" (legacy/Neon copy-paste) is not a registered SQLAlchemy 2.x dialect.
+# - bare "postgresql://" resolves to the psycopg v3 dialect, but this project installs
+#   psycopg2-binary, so force the explicit psycopg2 driver in both cases.
+if SQLALCHEMY_DATABASE_URL.startswith("postgres://"):
+    SQLALCHEMY_DATABASE_URL = SQLALCHEMY_DATABASE_URL.replace("postgres://", "postgresql+psycopg2://", 1)
+elif SQLALCHEMY_DATABASE_URL.startswith("postgresql://"):
+    SQLALCHEMY_DATABASE_URL = SQLALCHEMY_DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 # SQLite requires specific arguments for threading, Postgres does not.
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):

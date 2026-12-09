@@ -112,6 +112,7 @@ def _cors_origins():
     if env:
         return [o.strip() for o in env.split(",") if o.strip()]
     return [
+        "https://coretext.vercel.app",
         "https://coretext-eight.vercel.app",
         "https://coretext-eight-git-main-fxinfo24s-projects.vercel.app",
         "http://localhost:3000",
