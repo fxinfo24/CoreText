@@ -154,6 +154,20 @@ Driven via `puppeteer-core` (throwaway harness in `/tmp/brave-smoke`, not commit
 
 Still NOT verified: live Vercel/Neon environment and a remote GitHub Actions run (both need credentials/push). Focus-trap/Escape a11y (F-28 remainder) confirmed still missing in-browser.
 
+
+## 2026-12-09 Neon live verification (project-scoped API key) — pre-deploy schema confirmed
+
+Using a project-scoped Neon API key (valid; scoped to `calm-shape-15932340` "CoreText", aws-us-east-1, PG18, owner fxinfo24@gmail.com): single `production` branch (`br-ancient-cake-at1gal9c`, ready, pooler host noted), endpoint idle. Read-only SQL:
+
+- **21 tables present; `audit_log` table MISSING** (`UndefinedTable`). `user_settings`=1 row, `sites`=3 rows.
+- **`users` columns:** id, email, hashed_password, full_name, role, is_active, created_at, totp_secret, totp_enabled, totp_backup_codes — **`token_version` MISSING** (`UndefinedColumn`, exact error reproduced).
+- **`rate_limits` indexes:** pkey + scope/key/id — **no `uq_rate_limits_scope_key`** (expected: new migration).
+- **Not yet deployed:** live Vercel `https://coretext-eight.vercel.app` currently returns **500 FUNCTION_INVOCATION_FAILED** on `/api/health` (root SPA 200) — consistent with new code not yet live, OR env/cold-start failure (see below). `coretext.vercel.app` does not exist (404 deployment not found).
+
+⚠️ **This is exactly the `create_all`-won't-add-columns gotcha, and the new code will crash on boot against this DB unless migrations run first:** `init_database()` adds `token_version` via ALTER (in `_migrate_user_2fa_columns`) before queries run, and `create_all` creates `audit_log` — so a **successful cold start self-heals** the schema. But if the function fails before/without that (import error, missing env e.g. short `JWT_SECRET` fail-fast, missing `DATABASE_URL`), every request 500s. The 500 above predates this commit no — see push note: commit `a4a32b0` was pushed this session; Vercel auto-deploy may still be building when probed, or env is missing. **Action:** confirm Vercel env (`JWT_SECRET` ≥32 chars, `DATABASE_URL` = this project's pooled connection, `FERNET_KEY`, `OWNER_PASSWORD`), watch the deployment build + function logs, then re-check `/api/health` and re-run the users/audit queries (expect `token_version` present, `audit_log` exists).
+
+Credentials used were file-only (chmod 600) and temp files deleted after use. **Rotate both Neon keys pasted in chat** (first rejected/invalid; second valid but chat-exposed).
+
 ## Remaining work / blockers
 
 | Item | Status | Why remaining / blocker | Next step | Risk | Priority |
