@@ -20,6 +20,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
   const [llmModel, setLlmModel] = useState(settings.llm_model || 'openai/gpt-4o-mini');
   const [saving, setSaving] = useState(false);
 
+  // --- Password change (self-service) ---
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNext, setPwNext] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwOk, setPwOk] = useState<string | null>(null);
+
   // --- 2FA (TOTP) state ---
   const [tfaBusy, setTfaBusy] = useState(false);
   const [tfaError, setTfaError] = useState<string | null>(null);
@@ -96,6 +104,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
     setBackupCodes(null);
     setCodesCopied(false);
     window.location.reload();
+  };
+
+  const submitPasswordChange = async () => {
+    setPwError(null);
+    setPwOk(null);
+    if (!pwCurrent || !pwNext) {
+      setPwError('Enter your current password and a new password.');
+      return;
+    }
+    if (pwNext.length < 8) {
+      setPwError('New password must be at least 8 characters.');
+      return;
+    }
+    if (pwNext !== pwConfirm) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await api.changeMyPassword({ current_password: pwCurrent, new_password: pwNext });
+      setPwOk('Password changed. You will be signed out now — sign in with the new password.');
+      setPwCurrent(''); setPwNext(''); setPwConfirm('');
+      // Password change revokes existing tokens server-side; clear locally and return to login.
+      setTimeout(() => {
+        api.clearToken();
+        window.location.reload();
+      }, 1200);
+    } catch (e: any) {
+      setPwError(e?.response?.data?.detail || 'Failed to change password');
+    } finally {
+      setPwBusy(false);
+    }
   };
 
   const disable2FA = async () => {
@@ -252,6 +292,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
             <span className="block text-[10px] text-slate-500 mt-1.5 leading-snug">
               Used when an OpenRouter key is set. Pick a preset or type any OpenRouter model slug.
             </span>
+          </div>
+
+          {/* --- Change Password (self-service) --- */}
+          <div className="pt-4 border-t border-slate-800">
+            <label className="block font-bold text-sky-300 mb-1.5 flex items-center">
+              <Key className="w-4 h-4 mr-1.5 text-sky-400" />
+              Change Password
+            </label>
+            <p className="text-[10px] text-slate-500 mb-2 leading-snug">
+              Changes your sign-in password. You will be signed out after a successful change.
+              {currentUser?.role === 'owner' && (
+                <span className="block mt-1 text-amber-400/90">
+                  Owner note: if <code className="font-mono">OWNER_PASSWORD</code> is set in the Vercel environment, it is reapplied on each boot/cold start — update that env value too, or the password will reset on the next boot.
+                </span>
+              )}
+            </p>
+            {pwError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 mb-2">
+                {pwError}
+              </div>
+            )}
+            {pwOk && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 mb-2">
+                {pwOk}
+              </div>
+            )}
+            <div className="space-y-2">
+              <input
+                type="password"
+                autoComplete="current-password"
+                placeholder="Current password"
+                value={pwCurrent}
+                onChange={(e) => setPwCurrent(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-slate-100 text-xs focus:outline-none focus:border-sky-500"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="New password (min 8 chars)"
+                  value={pwNext}
+                  onChange={(e) => setPwNext(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-slate-100 text-xs focus:outline-none focus:border-sky-500"
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Confirm new password"
+                  value={pwConfirm}
+                  onChange={(e) => setPwConfirm(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-slate-100 text-xs focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <button
+                onClick={submitPasswordChange}
+                disabled={pwBusy || !pwCurrent || !pwNext}
+                className="w-full bg-slate-950 border border-slate-800 hover:border-sky-700 text-sky-300 font-bold text-sm py-3 rounded-2xl disabled:opacity-50 transition-colors"
+              >
+                {pwBusy ? 'Updating password…' : 'Update password'}
+              </button>
+            </div>
           </div>
 
           {/* --- Two-Factor Authentication (TOTP) --- */}

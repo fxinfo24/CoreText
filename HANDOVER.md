@@ -1,7 +1,17 @@
 # HANDOVER.md — CoreText Executive OS
 
-**Date:** 2026-08-28
-**Status:** All auth hardening complete — DB-backed rate limiter, TOTP 2FA with encrypted secrets, single-use backup codes, FE side UX responsive. Full 33-check prod-parity smoke test passing. Docs rewritten (README, AGENTS, UserGuide).
+**Date:** 2026-12-09 (ledger updated to HEAD `c83ed19` + uncommitted docs/password-UI sync)
+**Status:** Live at `https://coretext.vercel.app` on Vercel + Neon Postgres. Security/correctness hardening per `CoreText-Analysis.md` implemented and pushed (`a4a32b0`…`c83ed19`); backend smoke **62/62**, frontend build exit 0. Login fixed-window throttle deployed and owner browser login confirmed working. See `STATUS.md` for the full tracker; this file is the chronological handoff ledger.
+
+## Current state (2026-12-09)
+
+- **Live:** `https://coretext.vercel.app` (Vercel auto-deploys from `main`). `/api/health` 200; `/api/docs|openapi.json|redoc` 404 in prod; unauth `/api/sites` 401; CORS prod origin 200 / foreign rejected.
+- **DB:** Neon Postgres (`DATABASE_URL`, Production-only env). Boot migrations self-heal schema (`create_all` + `_migrate_*` helpers). Preview has **no** `DATABASE_URL` by design (safe default — provision a separate preview DB before enabling Preview API calls).
+- **Auth:** typed session JWT (`typ="session"` + `token_version` revocation), 3-tier RBAC (owner pinned by `OWNER_EMAIL` > admin content > viewer read-only), TOTP 2FA + single-use backup codes, step-up (password + code) for 2FA disable/backup regen, atomic invite redeem, DB-backed throttles (fixed-window login/register; successful password check resets account-failure counter), audit log (`audit_log`) on privileged/sensitive actions.
+- **Password UX:** Settings (gear in header) now has a discoverable **Change Password** section (current + new + confirm, min 8 chars) calling `POST /auth/me/password`; success revokes tokens and signs the user out. Owners also see a warning that `OWNER_PASSWORD` env is reapplied on every boot — update the Vercel env value too or a UI-only change resets on cold start. (UI fix built clean locally; pending commit/push at time of writing.)
+- **Env (Production, values hidden):** `CORS_ORIGINS=https://coretext.vercel.app`, `OWNER_EMAIL`, `OWNER_PASSWORD`, `FERNET_KEY`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `JWT_EXPIRE_MINUTES`, `JWT_SECRET`, `DATABASE_URL`.
+- **Not done / deferred:** true per-user/site tenant isolation, Alembic, cookie+CSRF, LLM-key encryption at rest, atomic Redis limiter, full a11y focus-trap, bundle splitting. See `STATUS.md` Remaining work.
+- **Secrets hygiene:** **Never record passwords/API keys in docs or git.** Any key pasted in chat is compromised — rotate it. Owner password lives only as Vercel Production `OWNER_PASSWORD` (delivered to owner privately once; not in this repo).
 
 ## What was done in this session
 
@@ -50,18 +60,24 @@ This session systematically hardened authentication and then cleaned up the docu
 - 2026-08-28 | HEAD 0a847ba | FIX: login 500 on prod + OWNER_PASSWORD env. ROOT CAUSE: 2FA columns (totp_secret, totp_enabled, totp_backup_codes) added to DBUser in 73fa4d8 but create_all doesn't add new columns to existing tables. The live Neon DB (from before 73fa4d8) lacked these columns -> PostgreSQL "column not found" -> 500 on ANY login. Same class of bug as the _migrate_settings_columns fix for user_settings. FIX: _migrate_user_2fa_columns(db) — reflection-based ALTER TABLE for the 3 columns, called from init_database(). ALSO added OWNER_PASSWORD env support in _ensure_owner: if set, the owner's password is applied on every boot, giving the owner a simple Vercel env knob (instead of the one-time random password that was previously generated and printed to Vercel logs). | PROD ACTION: set FERNET_KEY + OWNER_PASSWORD in Vercel env, then redeploy (push already triggered deploy).
 - 2026-08-28 | HEAD 4a226fb | FIX: SettingsModal not responsive on mobile/desktop browser. Modal had no scroll (overflow-hidden clipped content on small viewports), fixed p-6 padding ate 48px on 375px screens, backup codes grid-cols-2 overflowed, enabled-state buttons in flex-row fought for space, QR code fixed 160px, no max-height constraint. FIXED: max-h-[90vh] + overflow-y-auto on body, p-4 sm:p-6 responsive padding, grid-cols-1 sm:grid-cols-2 for backup codes, flex-col sm:flex-row for action buttons, w-32 h-32 sm:w-40 sm:h-40 for QR image, shrink-0 on all non-scrolling sections. | NEXT: in-memory chat throttle (free-tier only, low urgency).
 - 2026-08-28 | HEAD 239c64d | DOCS: rewritten README.md (Postgres/2FA/rate-limiter/OpenRouter-first API ref), updated AGENTS.md (two-step auth flow, 2FA endpoints, backup codes, DB rate-limit, FERNET_KEY/OWNER_PASSWORD env, SQLite-staleness gotcha), new UserGuide.md (400+ line end-user manual covering all modules + 2FA walkthrough + troubleshooting). | NEXT: in-memory chat throttle; email-verify / password reset (still open).
+- 2026-12-09 | HEAD a4a32b0 | SECURITY PASS (CoreText-Analysis.md): typed session/temp JWT separation, token_version revocation (password change forces re-login), RBAC mutation gates (`require_role("admin")`; owner-only settings/user/invite mgmt), write-only masked settings keys, step-up 2FA disable/regen, atomic invite redeem, DB-backed throttles, narrow CORS (`allow_credentials=False`), audit_log schema + hooks, honest simulated CTB labelling, self-profile/password endpoints (`PATCH /auth/me`, `POST /auth/me/password`), DOMPurify/bleach sanitization, `.ai-prose` chat styling, settings dedupe, unique rate-limit index. Smoke grew to 57 checks. | Deferred (not claimed done): tenant isolation, Alembic, cookie+CSRF, LLM-key encryption at rest, Redis atomic limiter, full a11y focus-trap, bundle splitting.
+- 2026-12-09 | HEAD b6c9570 | DEPLOY FIX: every `/api/*` route returned Vercel `FUNCTION_INVOCATION_FAILED` (500) while SPA loaded. Root causes: bare `postgresql://` resolves to SQLAlchemy psycopg v3 dialect but only psycopg2-binary installed; legacy `postgres://` is not a registered SQLAlchemy 2.x dialect. `backend/app/database.py` now normalizes both schemes to `postgresql+psycopg2://`. Also added `https://coretext.vercel.app` to default CORS origins in `backend/app/main.py`. Verified live: `/api/health` 200, docs 404, unauth 401, CORS prod 200 / foreign rejected. | Note: boot migrations (token_version, audit_log) self-heal Neon schema on cold start.
+- 2026-12-09 | HEAD 008425a | DOCS(STATUS): recorded live deploy-fix verification on `coretext.vercel.app`. | —
+- 2026-12-09 | HEAD dfef643 | DOCS(README): live URL updated to `coretext.vercel.app` (old `coretext.vercel.app` retired). | —
+- 2026-12-09 | HEAD c83ed19 | LOGIN LOCKOUT FIX: owner saw `Too many login attempts` in Incognito while fresh-IP API logins succeeded. Three code defects: (1) sliding window refreshed `last_ts` on every hit so spaced retries could extend lockout indefinitely; (2) per-IP `login` check ran pre-auth so successes counted toward 10/300s; (3) `_acct_rate_exceeded` read nonexistent `last_request_at` (column is `last_ts`) so the per-account throttle was dead. Fixed with anchored fixed window `rate_limits.window_started_at` (boot migration + backfill `= last_ts`); blocked attempts never touch timestamps (unlock guaranteed ≤300s); success resets `login_account` failures; same patch to `chat.py` duplicate limiter. Smoke 57→62 (blocked-inside-window, unlocks-at-expiry despite recent hit, success resets counter). Deployed (`dpl_H2nGfW1qdaFTh395fWiKi6zMyC1R` Ready): health 200, correct login 200 (x2), wrong pw 401, logs showed `Migrated rate_limits: added column window_started_at` + owner env applied. **Owner confirmed browser login works.** | Env hygiene done same day (not code commits): `CORS_ORIGINS` set in Production; Preview `DATABASE_URL` removed (Preview has no env vars — safe default); owner password rotated via Production `OWNER_PASSWORD` (password delivered privately, **never recorded here**). `OWNER_PASSWORD` reapplies every boot — UI-only change resets on cold start.
+- 2026-12-09 | WORKING TREE (uncommitted at time of writing) | DOCS + UX sync: `STATUS.md` corrected to 62/62 + live-verification record (deploy `c83ed19`, user-confirmed login); this `HANDOVER.md` ledger/resume synced to `coretext.vercel.app` + current HEAD. Frontend: discoverable **Change Password** section added to `SettingsModal.tsx` (gear icon) — previously password change only existed buried under Users → Edit (owner) / Edit My Profile (non-owner), so owners couldn't find how to change their own password. Section uses existing `POST /auth/me/password` (`api.changeMyPassword`), client-validates ≥8 + match, shows success then clears token + reloads to login (token_version revocation), and warns owners about `OWNER_PASSWORD` boot resets. Verified: `cd frontend && npm run build` exit 0 (pre-existing chunk-size warning only). | NEXT (owner): after deploy, Settings → Change Password, then update Vercel `OWNER_PASSWORD` env to match (or ask for another rotation); consider enabling 2FA (`FERNET_KEY` present); rotate any Neon/Resend keys ever pasted in chat.
 
 ---
 
 ## Resume prompt (copy into a fresh Hermes session to continue)
 
-> **CoreText Executive OS — continue from HEAD `239c64d` (main).**
+> **CoreText Executive OS — continue from HEAD `c83ed19` (main) + uncommitted STATUS/HANDOVER/password-UI sync.**
 >
 > Repo: `fxinfo24/CoreText`, local `/Volumes/ByteSmith/BuildLab/CoreText`, live at
 > `https://coretext-eight.vercel.app` (Vercel auto-deploys from `main`).
 >
 > **What's been done (all verified + pushed):**
-> - DB-backed sliding-window rate limiter (login 10/300s, register 5/600s) — survives restarts, shared across serverless instances
+> - DB-backed fixed-window rate limiter (login 10/300s, register 5/600s; c83ed19) — blocked retries cannot extend lockout; survives restarts, shared across serverless instances
 > - TOTP 2FA with Fernet-encrypted secrets (never plaintext in DB)
 > - Two-step login (password → 2FA code → JWT)
 > - 10 single-use backup/recovery codes (bcrypt-hashed at rest; shown exactly once on enable)
@@ -94,5 +110,5 @@ This session systematically hardened authentication and then cleaned up the docu
 > **First actions:**
 > 1. Read HANDOVER.md ledger (last entries) and AGENTS.md for full gotchas.
 > 2. If `FERNET_KEY` + `OWNER_PASSWORD` are set in Vercel env: verify login works.
-> 3. Run `cd backend && .venv/bin/python test_smoke_api.py` → expect 33/33 pass.
+> 3. Run `cd backend && .venv/bin/python test_smoke_api.py` → expect 62/62 pass.
 > 4. Update HANDOVER.md Status Ledger after any change (self-improve loop).
