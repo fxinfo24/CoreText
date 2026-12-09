@@ -110,10 +110,10 @@ This session systematically hardened authentication and then cleaned up the docu
 > **First actions:**
 > 1. Read HANDOVER.md ledger (last entries) and AGENTS.md for full gotchas.
 > 2. If `FERNET_KEY` + `OWNER_PASSWORD` are set in Vercel env: verify login works.
-> 3. Run `cd backend && .venv/bin/python test_smoke_api.py` → expect 62/62 pass.
+> 3. Run `cd backend && .venv/bin/python test_smoke_api.py` → expect 71/71 pass.
 > 4. Update HANDOVER.md Status Ledger after any change (self-improve loop).
 
-## 2026-12-09 — login/tenancy/migrations/a11y session (uncommitted in workspace at write time)
+## 2026-12-09 — login/tenancy/migrations/a11y session (committed a4f5896, pushed, deployed)
 - Login 2FA bug: login form always submitted password step when totpTempToken present (dead handleTotpSubmit). Fixed routing; backend 2FA already smoke-verified.
 - OWNER_PASSWORD bootstrap-only (+ OWNER_PASSWORD_BOOTSTRAP_RESET=1 one-time reset). Settings note updated.
 - Tenancy: sites.owner_id + backfill; site_visible/can_access_site wired across routers; hive name-scoped. New users start empty (no shared workspace / no transfer UI).
