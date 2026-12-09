@@ -72,6 +72,11 @@ class DBUserSettings(Base):
 class DBSite(Base):
     __tablename__ = "sites"
     id = Column(String, primary_key=True, index=True)
+    # Tenant ownership. Nullable so legacy rows (seeded before tenancy) stay
+    # valid; _ensure_owner backfills NULLs to the pinned owner on boot.
+    # Non-owner users only see sites they own (or that are explicitly shared
+    # via owner_id IS NULL + role admin handled in security.site_visible).
+    owner_id = Column(String, ForeignKey("users.id"), nullable=True, index=True)
     name = Column(String)
     niche = Column(String)
     url = Column(String)

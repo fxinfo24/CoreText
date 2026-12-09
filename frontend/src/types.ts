@@ -24,6 +24,7 @@ export interface Layer3Memory {
 
 export interface Site {
   id: string;
+  owner_id?: string | null;
   name: string;
   niche: string;
   url: string;

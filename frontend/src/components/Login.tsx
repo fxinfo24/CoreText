@@ -44,7 +44,7 @@ export const Login: React.FC<LoginProps> = ({ onAuthenticated }) => {
       const detail = err?.response?.data?.detail;
       setError(detail || 'Login failed. Check your credentials.');
     } finally {
-      if (!totpTempToken) setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -119,7 +119,7 @@ export const Login: React.FC<LoginProps> = ({ onAuthenticated }) => {
         </div>
 
         {mode === 'signin' ? (
-          <form onSubmit={handleSignIn} className="p-8 space-y-5">
+          <form onSubmit={totpTempToken ? handleTotpSubmit : handleSignIn} className="p-8 space-y-5">
             {error && (
               <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
                 {error}

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
-from app.security import get_current_user, require_role
+from app.security import get_current_user, require_role, can_access_site, decrypt_api_key
 from app.ai_engine import generate_chat_reply
 from typing import List
 from datetime import datetime, timezone
@@ -30,31 +30,8 @@ def _client_ip(request: Request) -> str:
 
 
 def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool:
-    # Fixed window anchored at window_started_at (mirrors auth._rate_ok):
-    # blocked attempts never extend the window. Legacy rows fall back to last_ts.
-    now = time.time()
-    row = (
-        db.query(models.DBRateLimit)
-        .filter(_and(models.DBRateLimit.scope == scope, models.DBRateLimit.key == key))
-        .first()
-    )
-    if row is None:
-        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, window_started_at=now, count=1))
-        db.commit()
-        return True
-    ws = row.window_started_at if getattr(row, "window_started_at", None) else row.last_ts
-    if ws is None or now - ws >= window:
-        row.window_started_at = now
-        row.last_ts = now
-        row.count = 1
-        db.commit()
-        return True
-    if row.count >= limit:
-        return False
-    row.count += 1
-    row.last_ts = now
-    db.commit()
-    return True
+    from app.ratelimit import rate_ok
+    return rate_ok(db, scope, key, limit, window)
 
 
 def _iso_now() -> str:
@@ -63,6 +40,8 @@ def _iso_now() -> str:
 
 @router.get("/chat/{site_id}", response_model=List[schemas.ChatMessage])
 def get_chat_history(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+    if not can_access_site(db, user, site_id):
+        raise HTTPException(status_code=404, detail="Site not found")
     msgs = (
         db.query(models.DBChatMessage)
         .filter(models.DBChatMessage.site_id == site_id)
@@ -80,7 +59,7 @@ def send_chat_message(req: schemas.ChatRequest, db: Session = Depends(get_db), u
     if not _rate_ok(db, "chat", throttle_key, CHAT_LIMIT, CHAT_WINDOW_SEC):
         raise HTTPException(status_code=429, detail="Too many chat requests. Please wait a few minutes.")
 
-    site = db.query(models.DBSite).filter(models.DBSite.id == req.site_id).first()
+    site = can_access_site(db, user, req.site_id)
     if not site:
         raise HTTPException(status_code=404, detail="Site not found")
     site_name = site.name if site else "Your Enterprise Asset"
@@ -97,9 +76,9 @@ def send_chat_message(req: schemas.ChatRequest, db: Session = Depends(get_db), u
 
     # Generate intelligent reply
     settings = db.query(models.DBUserSettings).first()
-    openai_key = settings.openai_api_key if settings else None
-    anthropic_key = settings.anthropic_api_key if settings else None
-    openrouter_key = settings.openrouter_api_key if settings else None
+    openai_key = decrypt_api_key(settings.openai_api_key) if settings else None
+    anthropic_key = decrypt_api_key(settings.anthropic_api_key) if settings else None
+    openrouter_key = decrypt_api_key(settings.openrouter_api_key) if settings else None
     llm_model = settings.llm_model if settings else "openai/gpt-4o-mini"
 
     reply_html = generate_chat_reply(

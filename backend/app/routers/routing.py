@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
-from app.security import get_current_user, require_role
+from app.security import get_current_user, require_role, can_access_site
 from app import audit
 from typing import Dict, List
 
@@ -10,6 +10,8 @@ router = APIRouter(tags=["Decision Routing"])
 
 @router.get("/decisions/{site_id}")
 def get_decisions(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+    if not can_access_site(db, user, site_id):
+        raise HTTPException(status_code=404, detail="Decision item not found")
     items = db.query(models.DBDecisionItem).filter(models.DBDecisionItem.site_id == site_id).all()
     
     decisions = {
@@ -28,7 +30,7 @@ def get_decisions(site_id: str, db: Session = Depends(get_db), user: models.DBUs
 @router.post("/decisions/execute/{decision_id}")
 def execute_decision(decision_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     item = db.query(models.DBDecisionItem).filter(models.DBDecisionItem.id == decision_id).first()
-    if not item:
+    if not item or not can_access_site(db, user, item.site_id):
         raise HTTPException(status_code=404, detail="Decision item not found")
         
     item.status = "Executed (simulated)"

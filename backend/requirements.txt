@@ -16,3 +16,6 @@ pyotp>=2.8.0
 qrcode[pil]>=7.4.2
 # HTML sanitization for LLM/chat output (F-04)
 bleach>=6.0.0
+
+# Migrations (baseline; legacy _migrate_* helpers remain boot-safe)
+alembic>=1.13.0

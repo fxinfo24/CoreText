@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useModalA11y } from './useModalA11y';
 import { X, Plus, Globe, Tag, Link2, DollarSign, TrendingUp } from 'lucide-react';
 
 interface AddSuiteModalProps {
@@ -15,6 +16,7 @@ interface AddSuiteModalProps {
 }
 
 export const AddSuiteModal: React.FC<AddSuiteModalProps> = ({ isOpen, onClose, onSubmit }) => {
+  const modalRef = useModalA11y(isOpen, onClose);
   const [name, setName] = useState('');
   const [niche, setNiche] = useState('');
   const [url, setUrl] = useState('');
@@ -54,7 +56,7 @@ export const AddSuiteModal: React.FC<AddSuiteModalProps> = ({ isOpen, onClose, o
     'w-full bg-slate-800/60 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500/50 transition-all';
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Add shareholder suite" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add shareholder suite" className="fixed inset-0 z-50 flex items-center justify-center p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 

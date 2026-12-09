@@ -1,4 +1,5 @@
 import React from 'react';
+import { useModalA11y } from './useModalA11y';
 import { X, Cpu, Send, CheckCircle } from 'lucide-react';
 import * as T from '../types';
 
@@ -10,10 +11,11 @@ interface AtomizeModalProps {
 }
 
 export const AtomizeModal: React.FC<AtomizeModalProps> = ({ isOpen, onClose, data, onDeploy }) => {
+  const modalRef = useModalA11y(isOpen, onClose);
   if (!isOpen || !data) return null;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Atomize opportunity" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+    <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Atomize opportunity" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl text-left">
         
         {/* Top Bar */}

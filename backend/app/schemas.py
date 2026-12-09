@@ -191,6 +191,7 @@ class Layer3Memory(BaseModel):
 
 class Site(BaseModel):
     id: str
+    owner_id: Optional[str] = None
     name: str
     niche: str
     url: str

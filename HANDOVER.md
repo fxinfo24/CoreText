@@ -112,3 +112,17 @@ This session systematically hardened authentication and then cleaned up the docu
 > 2. If `FERNET_KEY` + `OWNER_PASSWORD` are set in Vercel env: verify login works.
 > 3. Run `cd backend && .venv/bin/python test_smoke_api.py` → expect 62/62 pass.
 > 4. Update HANDOVER.md Status Ledger after any change (self-improve loop).
+
+## 2026-12-09 — login/tenancy/migrations/a11y session (uncommitted in workspace at write time)
+- Login 2FA bug: login form always submitted password step when totpTempToken present (dead handleTotpSubmit). Fixed routing; backend 2FA already smoke-verified.
+- OWNER_PASSWORD bootstrap-only (+ OWNER_PASSWORD_BOOTSTRAP_RESET=1 one-time reset). Settings note updated.
+- Tenancy: sites.owner_id + backfill; site_visible/can_access_site wired across routers; hive name-scoped. New users start empty (no shared workspace / no transfer UI).
+- LLM keys encrypted at rest (enc:: Fernet) when FERNET_KEY set; legacy migrated on boot; routes decrypt in-memory.
+- Atomic DB fixed-window limiter (app/ratelimit.py) for login/register/2FA/chat/atomize; atomize throttle added.
+- Modal a11y hook (Escape + focus trap + restore) wired to 5 modals.
+- Alembic baseline 0001 added; boot _migrate_* retained for prod self-heal.
+- Smoke extended to 71 checks (tenancy/keys/atomize/bootstrap/atomic limiter). Frontend build passing.
+- VITE_CONTACT_EMAIL set in Vercel Production env via CLI (build-time; next deploy activates Request-access mailto).
+- STATUS.md collapsed to single current-state table with canonical Analysis F-IDs.
+- Live site context: landing page live at https://coretext.vercel.app/ (commits 2cf8555 landing redesign; 4847ea0 title/description/favicon/robots). Probed: /favicon.svg 200, /robots.txt 200, /api/health 200, unauth /api/sites 401, CSP/X-Frame-Options intact.
+- Still manual: owner 2FA enrollment; rotate any chat-pasted secrets; browser-confirm login + Request access after deploy; CI-before-promote / Neon preview branch are operator/Vercel decisions.

@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
 from app import audit
-from app.security import get_current_user, require_role
+from app.security import get_current_user, require_role, can_access_site
 from typing import List, Dict, Any
 import re
 
@@ -40,6 +40,8 @@ def format_money(amount: int) -> str:
 
 @router.get("/monetization/{site_id}")
 def get_monetization(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
+    if not can_access_site(db, user, site_id):
+        raise HTTPException(status_code=404, detail="Monetization recommendation opportunity not found")
     attr = db.query(models.DBRevenueAttribution).filter(models.DBRevenueAttribution.site_id == site_id).all()
     recs = db.query(models.DBMonetizationRecommendation).filter(models.DBMonetizationRecommendation.site_id == site_id).all()
     radar = db.query(models.DBMonetizationRadar).filter(models.DBMonetizationRadar.site_id == site_id).all()
@@ -54,7 +56,7 @@ def get_monetization(site_id: str, db: Session = Depends(get_db), user: models.D
 @router.post("/monetization/capture/{rec_id}")
 def capture_monetization_gap(rec_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
     rec = db.query(models.DBMonetizationRecommendation).filter(models.DBMonetizationRecommendation.id == rec_id).first()
-    if not rec:
+    if not rec or not can_access_site(db, user, rec.site_id):
         raise HTTPException(status_code=404, detail="Monetization recommendation opportunity not found")
 
     site = db.query(models.DBSite).filter(models.DBSite.id == rec.site_id).first()

@@ -101,6 +101,55 @@ def is_owner(user) -> bool:
     return bool(user) and user.role == ROLE_OWNER
 
 
+
+# --- Tenant visibility (multi-user site isolation) ---------------------------
+def site_visible(user, site) -> bool:
+    """Owner sees all; admin sees own or unowned (legacy/shared) sites;
+    viewer sees only sites explicitly owned by them (usually none until granted)."""
+    if user is None or site is None:
+        return False
+    if user.role == ROLE_OWNER:
+        return True
+    oid = getattr(site, "owner_id", None)
+    if oid is None:
+        # Legacy unassigned site: backfilled to owner on boot; until then only
+        # owner/admin may see it (never a plain viewer by accident).
+        return user.role == ROLE_ADMIN
+    return oid == user.id
+
+
+def can_access_site(db, user, site_id: str):
+    """Return site if visible to user else None (callers 404, no existence leak)."""
+    site = db.query(models.DBSite).filter(models.DBSite.id == site_id).first()
+    if site is None or not site_visible(user, site):
+        return None
+    return site
+
+
+def encrypt_api_key(plain: str) -> str:
+    """Encrypt LLM key at rest with Fernet when configured; else store as-is
+    prefixed marker so reads stay compatible. Requires FERNET_KEY in prod."""
+    v = (plain or "").strip()
+    if not v:
+        return ""
+    if v.startswith("enc::"):
+        return v
+    if _fernet:
+        return "enc::" + encrypt_secret(v)
+    return v
+
+
+def decrypt_api_key(stored: str) -> str:
+    v = (stored or "").strip()
+    if not v:
+        return ""
+    if v.startswith("enc::"):
+        try:
+            return decrypt_secret(v[5:])
+        except Exception:
+            return ""
+    return v
+
 def is_protected_owner(email: str) -> bool:
     return email.strip().lower() in OWNER_EMAILS
 

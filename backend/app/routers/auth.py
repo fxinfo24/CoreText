@@ -99,37 +99,10 @@ def _reset_account_failures(db: Session, email: str) -> None:
 
 
 def _rate_ok(db: Session, scope: str, key: str, limit: int, window: int) -> bool:
-    """Fixed-window check: allow `limit` hits per `window` seconds, anchored at
-    window_started_at. Returns True if permitted (and records the hit).
-
-    Blocked attempts return False WITHOUT touching either timestamp, so
-    retries can never extend a lockout (the old sliding window refreshed
-    last_ts on every hit, letting spaced retries lock a user out forever).
-    """
-    now = time.time()
-    row = (
-        db.query(models.DBRateLimit)
-        .filter(_and(models.DBRateLimit.scope == scope, models.DBRateLimit.key == key))
-        .first()
-    )
-    if row is None:
-        db.add(models.DBRateLimit(scope=scope, key=key, last_ts=now, window_started_at=now, count=1))
-        db.commit()
-        return True
-    ws = row.window_started_at if getattr(row, "window_started_at", None) else row.last_ts
-    if ws is None or now - ws >= window:
-        # Window expired (or legacy row): open a fresh fixed window.
-        row.window_started_at = now
-        row.last_ts = now
-        row.count = 1
-        db.commit()
-        return True
-    if row.count >= limit:
-        return False
-    row.count += 1
-    row.last_ts = now
-    db.commit()
-    return True
+    """Atomic fixed-window limiter (see app/ratelimit.py). Blocked attempts
+    never extend the window; concurrent instances cannot both slip past."""
+    from app.ratelimit import rate_ok
+    return rate_ok(db, scope, key, limit, window)
 
 
 def _client_ip(request: Request) -> str:

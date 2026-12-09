@@ -432,6 +432,80 @@ def main():
             _sdb.commit(); _sdb.close()
         except Exception:
             pass
+    # --- Tenancy + encrypted keys + atomize throttle + bootstrap-only password (2026-12-09) ---
+    try:
+        # second user (admin "tenant B") with a site owned by them
+        _db = SessionLocal()
+        _b = models.DBUser(id="tenant_b", email="tenantb@coretext.test",
+                           hashed_password=security.hash_password("password123"),
+                           full_name="Tenant B", role="admin")
+        _db.add(_b)
+        _db.add(models.DBSite(id="site_tenant_b", owner_id="tenant_b", name="Tenant B Site",
+                              niche="x", url="https://example.com", asset_value="$0", monthly_revenue="$0",
+                              revenue_growth="+0%", topical_authority_score=1, geo_visibility_score=1,
+                              predictive_health_score=1, layer3_memory={"posture":"x","primary_audience":"x","tone":"x","topical_clusters":[],"monetization_rules":[]}))
+        _db.commit(); _db.close()
+        _bl = client.post("/auth/login", json={"email": "tenantb@coretext.test", "password": "password123"})
+        _bt = _bl.json().get("access_token") or ""
+        _bh = {"Authorization": f"Bearer {_bt}"}
+        _sites = client.get("/sites", headers=_bh)
+        _ids = [x["id"] for x in (_sites.json() if _sites.status_code == 200 else [])]
+        check("tenancy: tenant B lists only own site", _sites.status_code == 200 and _ids == ["site_tenant_b"], str(_ids))
+        _denied = client.get("/sites/site_fintech", headers=_bh)
+        check("tenancy: tenant B cannot read owner's site (404)", _denied.status_code == 404, str(_denied.status_code))
+        _denied2 = client.get("/briefing/site_fintech", headers=_bh)
+        check("tenancy: tenant B briefing blocked (404)", _denied2.status_code == 404, str(_denied2.status_code))
+        _own = client.get("/sites/site_tenant_b", headers=_bh)
+        check("tenancy: tenant B reads own site (200)", _own.status_code == 200, str(_own.status_code))
+        # owner still sees all
+        _osites = client.get("/sites", headers=H)
+        check("tenancy: owner sees all sites", _osites.status_code == 200 and "site_tenant_b" in [x["id"] for x in _osites.json()], str(_osites.status_code))
+        # cleanup tenant B site (owner delete, non-last)
+        client.delete("/sites/site_tenant_b", headers=H)
+        # encrypted keys at rest: stored value must be enc:: and decryptable
+        _db = SessionLocal()
+        _row = _db.query(models.DBUserSettings).first()
+        _stored = (_row.openrouter_api_key or "") if _row else ""
+        _db.close()
+        check("keys encrypted at rest (enc::)", _stored.startswith("enc::") and security.decrypt_api_key(_stored).startswith("sk-or-"), _stored[:12])
+        # atomize endpoint exists + throttles (owner, seeded portfolio)
+        _atom_codes = []
+        for _i in range(11):
+            _r = client.post("/portfolios/atomize", headers=H, json={"portfolio_id": "cp_ft_1"})
+            _atom_codes.append(_r.status_code)
+        check("atomize: works then throttles (429)", _atom_codes[0] == 200 and _atom_codes[-1] == 429, str(_atom_codes))
+        _db = SessionLocal()
+        _db.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "atomize").delete()
+        _db.commit(); _db.close()
+        # bootstrap-only OWNER_PASSWORD: existing owner password must NOT be overwritten
+        _os.environ["OWNER_PASSWORD"] = "env-password-should-not-apply-1"
+        _db = SessionLocal()
+        _before = _db.query(models.DBUser).filter(models.DBUser.email == "smokeowner@coretext.test").first().hashed_password
+        init_db._ensure_owner(_db); _db.close()
+        _db = SessionLocal()
+        _after = _db.query(models.DBUser).filter(models.DBUser.email == "smokeowner@coretext.test").first().hashed_password
+        _db.close()
+        check("bootstrap-only: OWNER_PASSWORD ignored for existing owner", _before == _after)
+        _os.environ.pop("OWNER_PASSWORD", None)
+        # atomic limiter unit: at-limit row blocked, expired window allowed
+        from app.ratelimit import rate_ok as _rok
+        _db = SessionLocal()
+        _db.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "unit").delete(); _db.commit()
+        _res = [_rok(_db, "unit", "k1", 2, 300) for _i in range(3)]
+        _db.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "unit").delete(); _db.commit(); _db.close()
+        check("atomic limiter: 2 allowed then blocked", _res == [True, True, False], str(_res))
+    except Exception as _e:
+        import traceback as _tb
+        _tb.print_exc()
+        check("tenancy/encryption/atomize block executed", False, repr(_e)[:300])
+    finally:
+        try:
+            _db = SessionLocal()
+            _db.query(models.DBUser).filter(models.DBUser.id == "tenant_b").delete()
+            _db.query(models.DBRateLimit).filter(models.DBRateLimit.scope == "atomize").delete()
+            _db.commit(); _db.close()
+        except Exception:
+            pass
     print(f"\n=== {PASS} passed, {FAIL} failed ===")
     sys.exit(1 if FAIL else 0)
 

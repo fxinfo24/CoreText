@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app import models, schemas
-from app.security import get_current_user, require_role
+from app.security import get_current_user, require_role, site_visible, can_access_site, encrypt_api_key
+from app.security import ROLE_OWNER
 from app import audit
 from typing import List
 import re
@@ -25,12 +26,12 @@ def _public_settings(row: models.DBUserSettings) -> schemas.UserSettingsPublic:
 
 @router.get("/sites", response_model=List[schemas.Site])
 def get_all_sites(db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
-    sites = db.query(models.DBSite).all()
-    return sites
+    # Tenancy: users only list sites visible to them (owner=all, admin=own/unowned, viewer=own grants).
+    return [s for s in db.query(models.DBSite).all() if site_visible(user, s)]
 
 @router.get("/sites/{site_id}", response_model=schemas.Site)
 def get_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(get_current_user)):
-    site = db.query(models.DBSite).filter(models.DBSite.id == site_id).first()
+    site = can_access_site(db, user, site_id)
     if not site:
         raise HTTPException(status_code=404, detail="Shareholder property asset not found")
     return site
@@ -62,6 +63,7 @@ def create_site(payload: schemas.SiteCreate, db: Session = Depends(get_db), user
     try:
         new_site = models.DBSite(
             id=site_id,
+            owner_id=user.id,
             name=payload.name,
             niche=payload.niche,
             url=payload.url,
@@ -123,8 +125,11 @@ def create_site(payload: schemas.SiteCreate, db: Session = Depends(get_db), user
 
 @router.delete("/sites/{site_id}")
 def delete_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
-    site = db.query(models.DBSite).filter(models.DBSite.id == site_id).first()
+    site = can_access_site(db, user, site_id)
     if not site:
+        raise HTTPException(status_code=404, detail="Shareholder property asset not found")
+    # Non-owner admins may only delete their own sites; owner may delete any.
+    if user.role != ROLE_OWNER and getattr(site, 'owner_id', None) not in (None, user.id):
         raise HTTPException(status_code=404, detail="Shareholder property asset not found")
 
     # Never allow deleting the last remaining suite (the UI already hides
@@ -183,7 +188,7 @@ def update_user_settings(new_settings: schemas.UserSettings, db: Session = Depen
         incoming = str(incoming)
         if incoming.strip() == "":
             continue
-        setattr(settings, field, incoming)
+        setattr(settings, field, encrypt_api_key(incoming))
     settings.llm_model = new_settings.llm_model
     settings.auto_execute_tier1 = new_settings.auto_execute_tier1
     settings.auto_execute_tier2 = new_settings.auto_execute_tier2

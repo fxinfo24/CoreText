@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useModalA11y } from './useModalA11y';
 import { X, Shield, Key, Save } from 'lucide-react';
 import * as T from '../types';
 import * as api from '../api';
@@ -12,6 +13,7 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, settings, currentUser, onSave }) => {
+  const modalRef = useModalA11y(isOpen, onClose);
   const [directorName, setDirectorName] = useState(settings.director_name);
   const [posture, setPosture] = useState(settings.shareholder_posture);
   const [openaiKey, setOpenaiKey] = useState(settings.openai_api_key || '');
@@ -186,7 +188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="CoreText settings" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+    <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="CoreText settings" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl text-left">
         
         {/* Top Header */}
@@ -304,7 +306,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, s
               Changes your sign-in password. You will be signed out after a successful change.
               {currentUser?.role === 'owner' && (
                 <span className="block mt-1 text-amber-400/90">
-                  Owner note: if <code className="font-mono">OWNER_PASSWORD</code> is set in the Vercel environment, it is reapplied on each boot/cold start — update that env value too, or the password will reset on the next boot.
+                  Owner note: <code className="font-mono">OWNER_PASSWORD</code> is bootstrap-only — once this account exists it is NOT reapplied on boot, so the password you set here survives restarts. (If you forget it, set <code className="font-mono">OWNER_PASSWORD_BOOTSTRAP_RESET=1</code> with <code className="font-mono">OWNER_PASSWORD</code> for one deploy, then remove both.)
                 </span>
               )}
             </p>

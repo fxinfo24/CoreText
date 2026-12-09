@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useModalA11y } from './useModalA11y';
 import * as api from '../api';
 import * as T from '../types';
 
@@ -19,6 +20,7 @@ interface DraftUser {
 const emptyDraft: DraftUser = { email: '', full_name: '', role: 'viewer', password: '', is_active: true };
 
 export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen, onClose, currentUser }) => {
+  const modalRef = useModalA11y(isOpen, onClose);
   const isOwner = currentUser.role === 'owner';
   const [users, setUsers] = useState<T.User[]>([]);
   const [loading, setLoading] = useState(false);
@@ -127,7 +129,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="User management" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="User management" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between">
           <div>

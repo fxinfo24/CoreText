@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useModalA11y } from './useModalA11y';
 import * as api from '../api';
 
 interface InvitationsModalProps {
@@ -13,6 +14,7 @@ function stateOf(inv: api.InviteCode): { label: string; cls: string } {
 }
 
 export const InvitationsModal: React.FC<InvitationsModalProps> = ({ isOpen, onClose }) => {
+  const modalRef = useModalA11y(isOpen, onClose);
   const [invites, setInvites] = useState<api.InviteCode[]>([]);
   const [count, setCount] = useState(1);
   const [role, setRole] = useState<'viewer' | 'admin'>('viewer');
@@ -66,7 +68,7 @@ export const InvitationsModal: React.FC<InvitationsModalProps> = ({ isOpen, onCl
   if (!isOpen) return null;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Coretext invitations" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={onClose}>
+    <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Coretext invitations" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" onClick={onClose}>
       <div
         className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-950 shadow-2xl max-h-[85vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}

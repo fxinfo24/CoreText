@@ -8,7 +8,7 @@ import secrets
 from sqlalchemy.orm import Session
 from app.database import engine, SessionLocal
 from app import models
-from app.security import hash_password, OWNER_EMAILS, ROLE_OWNER
+from app.security import hash_password, OWNER_EMAILS, ROLE_OWNER, encrypt_api_key
 
 
 def _seed_admin(db: Session):
@@ -62,9 +62,9 @@ def _ensure_owner(db: Session):
     exist yet, promote the oldest admin account so the instance is never
     orphaned without a super-admin.
 
-    Additionally: if OWNER_PASSWORD env is set, apply it to the owner account
-    on every boot so you can manage the password via Vercel env (no one-time-
-    setup-password mystery).
+    OWNER_PASSWORD is BOOTSTRAP-ONLY: applied only when the owner account was
+    just created above (or its password is otherwise unset), so a password the
+    owner later sets in the UI is never reverted on cold start.
     """
     # 1) Always guarantee the pinned OWNER_EMAIL is the owner.
     for email in OWNER_EMAILS:
@@ -112,14 +112,27 @@ def _ensure_owner(db: Session):
             # function logs readable by anyone with platform access.
             logger.warning("Created pinned owner account %s with a one-time setup password (not logged; see F-21). Set OWNER_PASSWORD in the environment and redeploy to use a known password.", email)
             owner = u
+            _owner_just_created = True
             break
-    # 4) Apply a known password if the owner specified one via env (Vercel-friendly,
-    #    avoids the one-time-password problem).
+    # 4) Bootstrap-only password application (F-09 fix):
+    #    - if this boot just created the owner account: apply OWNER_PASSWORD.
+    #    - if OWNER_PASSWORD_BOOTSTRAP_RESET=1 is explicitly set: one-time reset
+    #      (operator must remove BOTH env vars after the deploy).
+    #    - otherwise: NEVER overwrite an existing owner's password, so UI changes
+    #      survive cold starts.
     owner_pw = os.getenv("OWNER_PASSWORD")
-    if owner and owner_pw:
+    reset_flag = os.getenv("OWNER_PASSWORD_BOOTSTRAP_RESET") == "1"
+    if owner and owner_pw and locals().get('_owner_just_created'):
         owner.hashed_password = hash_password(owner_pw)
         db.commit()
-        logger.info("Owner password set from OWNER_PASSWORD env (email: %s)", owner.email)
+        logger.info("Owner password set from OWNER_PASSWORD env on bootstrap creation (email: %s)", owner.email)
+    elif owner and owner_pw and reset_flag:
+        owner.hashed_password = hash_password(owner_pw)
+        owner.token_version = (getattr(owner, "token_version", 0) or 0) + 1
+        db.commit()
+        logger.warning("Owner password reset via one-time OWNER_PASSWORD_BOOTSTRAP_RESET (email: %s). Remove OWNER_PASSWORD and OWNER_PASSWORD_BOOTSTRAP_RESET from env now.", owner.email)
+    elif owner and owner_pw and not reset_flag:
+        logger.info("OWNER_PASSWORD env is set but ignored (bootstrap-only). Remove it or use OWNER_PASSWORD_BOOTSTRAP_RESET=1 for an intentional one-time reset.")
 
 
 def _migrate_settings_columns(db: Session):
@@ -219,6 +232,41 @@ def _migrate_rate_limits(db: Session):
         logger.warning("rate_limits unique index creation skipped: %s", e)
 
 
+
+def _migrate_site_owner(db: Session):
+    """Tenancy: add sites.owner_id if missing; backfill NULLs to pinned owner."""
+    from sqlalchemy import inspect as _inspect, text as _text
+    try:
+        inspector = _inspect(engine)
+        if "sites" not in inspector.get_table_names():
+            return
+        cols = {c["name"] for c in inspector.get_columns("sites")}
+        if "owner_id" not in cols:
+            db.execute(_text("ALTER TABLE sites ADD COLUMN owner_id VARCHAR"))
+            db.commit(); logger.info("Migrated sites: added column owner_id")
+        owner = db.query(models.DBUser).filter(models.DBUser.role == ROLE_OWNER).first()
+        if owner:
+            db.execute(_text("UPDATE sites SET owner_id = :oid WHERE owner_id IS NULL"), {"oid": owner.id})
+            db.commit()
+    except Exception as e:
+        db.rollback(); logger.warning("site owner migration failed (continuing): %s", e)
+
+
+def _encrypt_legacy_settings_keys(db: Session):
+    """Encrypt plaintext LLM keys at rest (idempotent, never blocks boot)."""
+    try:
+        rows = db.query(models.DBUserSettings).all()
+        changed = False
+        for r in rows:
+            for f in ("openai_api_key","anthropic_api_key","openrouter_api_key"):
+                v = getattr(r, f) or ""
+                if v.strip() and not v.startswith("enc::"):
+                    setattr(r, f, encrypt_api_key(v)); changed = True
+        if changed:
+            db.commit(); logger.info("Encrypted legacy plaintext LLM keys at rest")
+    except Exception:
+        db.rollback(); logger.warning("legacy key encryption failed (continuing)", exc_info=True)
+
 def _ensure_settings_singleton(db: Session):
     """Guarantee at most one DBUserSettings row (F-09).
 
@@ -253,7 +301,9 @@ def init_database():
     # 73fa4d8/ff0c5b5 — they don't exist on pre-2FA DBs, causing login to 500.
     _migrate_user_2fa_columns(db)
     _migrate_rate_limits(db)
+    _migrate_site_owner(db)
     _ensure_settings_singleton(db)
+    _encrypt_legacy_settings_keys(db)
     # --- Seed initial owner user (idempotent) ---
     _seed_admin(db)
     # --- Guarantee a super-admin exists (upgrade path for old 'admin' accounts) ---
@@ -274,6 +324,8 @@ def init_database():
         return
 
     logger.info("Seeding demo dataset (shareholder suites + signals)...")
+    _o = db.query(models.DBUser).filter(models.DBUser.role == ROLE_OWNER).first()
+    _demo_owner_id = _o.id if _o else None
 
     # Seed User Settings
     settings = models.DBUserSettings(
@@ -292,6 +344,7 @@ def init_database():
     # Seed 3 Sites
     site_fintech = models.DBSite(
         id="site_fintech",
+        owner_id=_demo_owner_id,
         name="FinTech Compounder",
         niche="Personal Finance & WealthTech",
         url="https://fintechcompounder.com",
@@ -312,6 +365,7 @@ def init_database():
 
     site_biohack = models.DBSite(
         id="site_biohack",
+        owner_id=_demo_owner_id,
         name="Longevity & Biohacking Lab",
         niche="Human Optimization & Anti-Aging",
         url="https://longevitybiohack.com",
@@ -332,6 +386,7 @@ def init_database():
 
     site_saas = models.DBSite(
         id="site_saas",
+        owner_id=_demo_owner_id,
         name="AI Workflows & SaaS B2B",
         niche="B2B Software & Autonomous Agents",
         url="https://aisaasworkflows.com",
