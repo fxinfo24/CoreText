@@ -250,9 +250,21 @@ export const App: React.FC = () => {
     setToastMessage(res.message);
   };
 
-  const handleCaptureMonetizationGap = async (recId: string) => {
+  const handleCreateOpportunity = async (payload: { rec_type: string; target_article: string; recommendation: string; projected_monthly_gain: number }) => {
+    if (!activeSite) return;
     try {
-      const res = await api.captureMonetizationGap(recId);
+      await api.createMonetizationOpportunity(activeSite.id, payload);
+      await fetchTabData(activeSite.id, 'tab_monetization');
+      setToastMessage('Opportunity added to your pipeline.');
+    } catch (err: any) {
+      const d = err?.response?.data?.detail;
+      setToastMessage(typeof d === 'string' ? d : 'Could not add the opportunity. Check the fields and try again.');
+    }
+  };
+
+  const handleCaptureMonetizationGap = async (recId: string, monthlyGain?: number) => {
+    try {
+      const res = await api.captureMonetizationGap(recId, monthlyGain);
       if (activeSite) {
         await fetchTabData(activeSite.id, 'tab_monetization');
         const updatedSite = await api.getSite(activeSite.id);
@@ -418,7 +430,7 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'tab_monetization' && (
-            <MonetizationTab data={monetizationData} onCaptureGap={handleCaptureMonetizationGap} />
+            <MonetizationTab data={monetizationData} canEdit={currentUser?.role !== 'viewer'} onCaptureGap={handleCaptureMonetizationGap} onCreateOpportunity={handleCreateOpportunity} />
           )}
 
           {activeTab === 'tab_competitors' && (

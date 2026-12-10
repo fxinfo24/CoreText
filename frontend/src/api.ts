@@ -46,6 +46,21 @@ apiClient.interceptors.response.use(
         window.dispatchEvent(new CustomEvent(AUTH_INVALID_EVENT));
       }
     }
+    // FastAPI returns validation failures (422) as an array of objects. Callers
+    // render `detail` straight into the UI, and React throws (#31) on objects,
+    // so flatten it to a readable string once, here.
+    const data = error?.response?.data;
+    if (data && typeof data.detail !== 'string' && data.detail != null) {
+      const d = data.detail;
+      data.detail = Array.isArray(d)
+        ? d
+            .map((e: { loc?: unknown[]; msg?: string }) => {
+              const field = Array.isArray(e?.loc) ? String(e.loc[e.loc.length - 1] ?? '') : '';
+              return field && field !== 'body' ? `${field}: ${e?.msg ?? 'invalid'}` : (e?.msg ?? 'invalid');
+            })
+            .join('; ')
+        : 'Request could not be processed.';
+    }
     return Promise.reject(error);
   }
 );
@@ -287,13 +302,24 @@ export const getMonetization = async (siteId: string): Promise<{
   revenue_attribution: T.RevenueAttribution[];
   recommendations: T.MonetizationRecommendation[];
   radar: T.MonetizationRadar[];
+  captures: T.MonetizationCapture[];
+  captured_monthly_total: number;
+  asset_multiple: number;
 }> => {
   const res = await apiClient.get(`/api/monetization/${siteId}`);
   return res.data;
 };
 
-export const captureMonetizationGap = async (recId: string): Promise<{ status: string; message: string }> => {
-  const res = await apiClient.post(`/api/monetization/capture/${recId}`);
+export const captureMonetizationGap = async (recId: string, monthlyGain?: number): Promise<{ status: string; message: string }> => {
+  const res = await apiClient.post(`/api/monetization/capture/${recId}`, monthlyGain === undefined ? undefined : { monthly_gain: monthlyGain });
+  return res.data;
+};
+
+export const createMonetizationOpportunity = async (
+  siteId: string,
+  payload: { rec_type: string; target_article: string; recommendation: string; projected_monthly_gain: number; traffic?: string; current_revenue?: string },
+): Promise<{ status: string; id: string }> => {
+  const res = await apiClient.post(`/api/monetization/${siteId}/opportunities`, payload);
   return res.data;
 };
 

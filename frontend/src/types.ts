@@ -165,6 +165,17 @@ export interface MonetizationRecommendation {
   ctb: string;
 }
 
+export interface MonetizationCapture {
+  id: string;
+  site_id: string;
+  rec_type: string;
+  target_article: string;
+  monthly_gain: number;
+  asset_delta: number;
+  captured_by?: string | null;
+  captured_at: string;
+}
+
 export interface MonetizationRadar {
   id: string;
   site_id: string;
