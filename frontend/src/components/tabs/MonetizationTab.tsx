@@ -16,6 +16,7 @@ interface MonetizationTabProps {
   data: MonetizationData | null;
   canEdit: boolean;
   onCaptureGap: (id: string, monthlyGain?: number) => void;
+  onReverseCapture: (captureId: string) => void;
   onCreateOpportunity: (p: { rec_type: string; target_article: string; recommendation: string; projected_monthly_gain: number }) => Promise<void> | void;
 }
 
@@ -26,12 +27,13 @@ const projectedOf = (r: T.MonetizationRecommendation): number => {
 };
 const inputCls = 'w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/60';
 
-export const MonetizationTab: React.FC<MonetizationTabProps> = ({ data, canEdit, onCaptureGap, onCreateOpportunity }) => {
+export const MonetizationTab: React.FC<MonetizationTabProps> = ({ data, canEdit, onCaptureGap, onReverseCapture, onCreateOpportunity }) => {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ rec_type: '', target_article: '', recommendation: '', gain: '' });
   const [saving, setSaving] = useState(false);
   const [capturing, setCapturing] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
+  const [reversing, setReversing] = useState<string | null>(null);
 
   if (!data) return <div className="p-8 text-slate-500 animate-pulse font-bold" role="status">Loading monetization pipeline…</div>;
 
@@ -192,18 +194,47 @@ export const MonetizationTab: React.FC<MonetizationTabProps> = ({ data, canEdit,
           <p className="text-slate-500 text-sm italic">Nothing captured yet.</p>
         ) : (
           <ul className="divide-y divide-slate-800">
-            {captures.map((c) => (
-              <li key={c.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
-                <div>
-                  <div className="font-bold text-slate-100">{c.target_article}</div>
-                  <div className="text-xs text-slate-400">{c.rec_type} · {new Date(c.captured_at).toLocaleDateString()}{c.captured_by ? ` · ${c.captured_by}` : ''}</div>
-                </div>
-                <div className="text-right font-mono">
-                  <div className="text-emerald-400 font-black">+{usd(c.monthly_gain)}/mo</div>
-                  <div className="text-xs text-slate-500">+{usd(c.asset_delta)} asset value</div>
-                </div>
-              </li>
-            ))}
+            {captures.map((c) => {
+              const isReversed = !!c.reversed_at;
+              return (
+                <li key={c.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
+                  <div className={isReversed ? 'opacity-60' : ''}>
+                    <div className={`font-bold text-slate-100 ${isReversed ? 'line-through' : ''}`}>{c.target_article}</div>
+                    <div className="text-xs text-slate-400">
+                      {c.rec_type} · {new Date(c.captured_at).toLocaleDateString()}{c.captured_by ? ` · ${c.captured_by}` : ''}
+                      {isReversed && <span className="ml-2 text-amber-400 font-bold">Reversed {new Date(c.reversed_at as string).toLocaleDateString()}</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className={`text-right font-mono ${isReversed ? 'opacity-50 line-through' : ''}`}>
+                      <div className="text-emerald-400 font-black">+{usd(c.monthly_gain)}/mo</div>
+                      <div className="text-xs text-slate-500">+{usd(c.asset_delta)} asset value</div>
+                    </div>
+                    {canEdit && !isReversed && (reversing === c.id ? (
+                      <div className="flex items-center gap-2" role="group" aria-label={`Confirm reversing ${c.target_article}`}>
+                        <button
+                          type="button"
+                          onClick={() => { onReverseCapture(c.id); setReversing(null); }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white"
+                        >
+                          Subtract {usd(c.monthly_gain)}/mo
+                        </button>
+                        <button type="button" onClick={() => setReversing(null)} className="px-2 py-1.5 text-xs font-bold text-slate-300 hover:text-white">Cancel</button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setReversing(c.id)}
+                        aria-label={`Reverse capture ${c.target_article}`}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 border border-slate-700 hover:border-amber-500/60 hover:text-amber-300"
+                      >
+                        Reverse
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

@@ -174,6 +174,8 @@ export interface MonetizationCapture {
   asset_delta: number;
   captured_by?: string | null;
   captured_at: string;
+  reversed_at?: string | null;
+  reversed_by?: string | null;
 }
 
 export interface MonetizationRadar {

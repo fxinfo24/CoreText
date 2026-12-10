@@ -315,6 +315,11 @@ export const captureMonetizationGap = async (recId: string, monthlyGain?: number
   return res.data;
 };
 
+export const reverseMonetizationCapture = async (captureId: string): Promise<{ status: string; message: string }> => {
+  const res = await apiClient.post(`/api/monetization/captures/${captureId}/reverse`);
+  return res.data;
+};
+
 export const createMonetizationOpportunity = async (
   siteId: string,
   payload: { rec_type: string; target_article: string; recommendation: string; projected_monthly_gain: number; traffic?: string; current_revenue?: string },

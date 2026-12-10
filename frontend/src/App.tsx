@@ -278,6 +278,21 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleReverseCapture = async (captureId: string) => {
+    try {
+      const res = await api.reverseMonetizationCapture(captureId);
+      if (activeSite) {
+        await fetchTabData(activeSite.id, 'tab_monetization');
+        const updatedSite = await api.getSite(activeSite.id);
+        setActiveSite(updatedSite);
+        setSites(sites.map((s) => (s.id === updatedSite.id ? updatedSite : s)));
+      }
+      setToastMessage(res.message || 'Capture reversed.');
+    } catch (err: any) {
+      setToastMessage(err?.response?.data?.detail || 'Failed to reverse the capture.');
+    }
+  };
+
   const handleInterceptTrend = async (trendId: string) => {
     try {
       const res = await api.interceptTrend(trendId);
@@ -430,7 +445,7 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'tab_monetization' && (
-            <MonetizationTab data={monetizationData} canEdit={currentUser?.role !== 'viewer'} onCaptureGap={handleCaptureMonetizationGap} onCreateOpportunity={handleCreateOpportunity} />
+            <MonetizationTab data={monetizationData} canEdit={currentUser?.role !== 'viewer'} onCaptureGap={handleCaptureMonetizationGap} onReverseCapture={handleReverseCapture} onCreateOpportunity={handleCreateOpportunity} />
           )}
 
           {activeTab === 'tab_competitors' && (
