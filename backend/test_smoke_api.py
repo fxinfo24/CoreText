@@ -151,6 +151,28 @@ def main():
         check("monetization: second capture of same opportunity -> 404 (no double apply)",
               client.post(f"/monetization/capture/{_rid0}", headers=H, json={"monthly_gain": 500}).status_code == 404)
 
+        # 5c. Reversal: subtracts exactly what the capture added, once, keeps the row as audit trail.
+        _capid = _cap.json().get("capture_id", "")
+        _pre_rev = client.get("/sites/site_fintech", headers=H).json()
+        _rev = client.post(f"/monetization/captures/{_capid}/reverse", headers=H)
+        check("monetization: reverse capture -> 200", _rev.status_code == 200, _rev.text[:160])
+        _post_rev = client.get("/sites/site_fintech", headers=H).json()
+        check("monetization: reversal restores revenue (-500)",
+              _dollars(_pre_rev["monthly_revenue"]) - _dollars(_post_rev["monthly_revenue"]) == 500,
+              f"{_pre_rev['monthly_revenue']} -> {_post_rev['monthly_revenue']}")
+        check("monetization: reversal restores asset value (-500*36)",
+              _dollars(_pre_rev["asset_value"]) - _dollars(_post_rev["asset_value"]) == 500 * 36,
+              f"{_pre_rev['asset_value']} -> {_post_rev['asset_value']}")
+        check("monetization: second reversal -> 409 (no double subtract)",
+              client.post(f"/monetization/captures/{_capid}/reverse", headers=H).status_code == 409)
+        _ledger2 = client.get("/monetization/site_fintech", headers=H).json()
+        _row = next((c for c in _ledger2.get("captures", []) if c["id"] == _capid), None)
+        check("monetization: reversed row kept and marked", bool(_row and _row.get("reversed_at") and _row.get("reversed_by")), str(_row))
+        check("monetization: reversed entry excluded from captured total",
+              _ledger2.get("captured_monthly_total", 0) == sum(c["monthly_gain"] for c in _ledger2["captures"] if not c.get("reversed_at")))
+        check("monetization: reverse unknown id -> 404",
+              client.post("/monetization/captures/mc_nope/reverse", headers=H).status_code == 404)
+
         # 6. chat returns an AI reply
         ch = client.post("/chat", json={"site_id": "site_fintech",
                                         "message": "transition to product reviews?"},
@@ -264,6 +286,8 @@ def main():
                   client.post("/chat", json={"site_id": "site_fintech", "message": "hi"}, headers=vh).status_code == 403)
             check("viewer POST /monetization/capture -> 403",
                   client.post("/monetization/capture/whatever", headers=vh).status_code == 403)
+            check("viewer POST /monetization reverse -> 403",
+                  client.post("/monetization/captures/whatever/reverse", headers=vh).status_code == 403)
             check("viewer POST /monetization opportunities -> 403",
                   client.post("/monetization/site_fintech/opportunities", headers=vh,
                               json={"rec_type": "a", "target_article": "b", "recommendation": "c", "projected_monthly_gain": 1}).status_code == 403)
@@ -492,13 +516,20 @@ def main():
                           json={"rec_type": "a", "target_article": "b", "recommendation": "c", "projected_monthly_gain": 1}).status_code == 404)
         check("tenancy: tenant B cannot read owner monetization ledger (404)",
               client.get("/monetization/site_fintech", headers=_bh).status_code == 404)
+        check("tenancy: tenant B cannot reverse owner's capture (404)",
+              client.post(f"/monetization/captures/{_capid}/reverse", headers=_bh).status_code == 404)
         _own = client.get("/sites/site_tenant_b", headers=_bh)
         check("tenancy: tenant B reads own site (200)", _own.status_code == 200, str(_own.status_code))
         # owner still sees all
         _osites = client.get("/sites", headers=H)
         check("tenancy: owner sees all sites", _osites.status_code == 200 and "site_tenant_b" in [x["id"] for x in _osites.json()], str(_osites.status_code))
+        # deleting a user who still owns a site is refused explicitly (no FK 500 / orphaned workspace)
+        _du = client.delete("/auth/users/tenant_b", headers=H)
+        check("user delete blocked while user owns sites (409)", _du.status_code == 409, f"{_du.status_code} {_du.text[:100]}")
         # cleanup tenant B site (owner delete, non-last)
         client.delete("/sites/site_tenant_b", headers=H)
+        _du2 = client.delete("/auth/users/tenant_b", headers=H)
+        check("user delete succeeds once their sites are gone (200)", _du2.status_code == 200, f"{_du2.status_code} {_du2.text[:100]}")
         # encrypted keys at rest: stored value must be enc:: and decryptable
         _db = SessionLocal()
         _row = _db.query(models.DBUserSettings).first()

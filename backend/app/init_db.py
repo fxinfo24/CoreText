@@ -186,6 +186,24 @@ def _migrate_user_2fa_columns(db: Session):
 
 
 
+def _migrate_capture_reversal(db: Session):
+    """Add reversal columns to monetization_captures (table created by create_all in an earlier deploy)."""
+    from sqlalchemy import inspect as _inspect, text as _text
+    inspector = _inspect(engine)
+    if "monetization_captures" not in inspector.get_table_names():
+        return
+    existing = set(col["name"] for col in inspector.get_columns("monetization_captures"))
+    for col in ("reversed_at", "reversed_by"):
+        if col not in existing:
+            try:
+                db.execute(_text(f"ALTER TABLE monetization_captures ADD COLUMN {col} TEXT"))
+                db.commit()
+                logger.info("Migrated monetization_captures: added column %s", col)
+            except Exception as e:
+                db.rollback()
+                logger.warning("column migration for %s failed (continuing): %s", col, e)
+
+
 def _migrate_rate_limits(db: Session):
     """Best-effort schema upgrade for rate_limits (F-19).
 
@@ -302,6 +320,7 @@ def init_database():
     _migrate_user_2fa_columns(db)
     _migrate_rate_limits(db)
     _migrate_site_owner(db)
+    _migrate_capture_reversal(db)
     _ensure_settings_singleton(db)
     _encrypt_legacy_settings_keys(db)
     # --- Seed initial owner user (idempotent) ---

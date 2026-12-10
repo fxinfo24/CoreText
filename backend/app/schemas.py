@@ -437,6 +437,8 @@ class MonetizationCapture(BaseModel):
     asset_delta: int
     captured_by: Optional[str] = None
     captured_at: str
+    reversed_at: Optional[str] = None
+    reversed_by: Optional[str] = None
 
     class Config:
         from_attributes = True

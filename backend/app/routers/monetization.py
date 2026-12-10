@@ -67,7 +67,14 @@ def _ledger(db: Session, site_id: str, limit: int = 50):
         .limit(limit)
         .all()
     )
-    total = sum(r.monthly_gain or 0 for r in db.query(models.DBMonetizationCapture).filter(models.DBMonetizationCapture.site_id == site_id).all())
+    # Reversed entries stay in the ledger as an audit trail but do not count toward the total.
+    total = sum(
+        r.monthly_gain or 0
+        for r in db.query(models.DBMonetizationCapture).filter(
+            models.DBMonetizationCapture.site_id == site_id,
+            models.DBMonetizationCapture.reversed_at.is_(None),
+        ).all()
+    )
     return rows, total
 
 
@@ -155,4 +162,38 @@ def capture_monetization_gap(rec_id: str, payload: Optional[schemas.Monetization
         "status": "success",
         "message": f"Logged {format_money(gain)}/mo for '{capture.target_article}'. {site.name} now tracks {site.monthly_revenue}/mo (asset value {site.asset_value}).",
         "capture_id": capture.id,
+    }
+
+
+@router.post("/monetization/captures/{capture_id}/reverse")
+def reverse_capture(capture_id: str, db: Session = Depends(get_db), user: models.DBUser = Depends(require_role("admin"))):
+    """Undo a ledger entry: subtract exactly what the capture added (stored deltas, so a later change
+    to ASSET_VALUE_MULTIPLE cannot skew it). The row is kept, marked reversed, and audited."""
+    cap = db.query(models.DBMonetizationCapture).filter(models.DBMonetizationCapture.id == capture_id).first()
+    if not cap or not can_access_site(db, user, cap.site_id):
+        raise HTTPException(status_code=404, detail="Capture not found")
+    site = db.query(models.DBSite).filter(models.DBSite.id == cap.site_id).first()
+    if site is None:
+        raise HTTPException(status_code=404, detail="Capture not found")
+
+    # Claim atomically: a concurrent second reversal matches 0 rows, so it can never be subtracted twice.
+    claimed = (
+        db.query(models.DBMonetizationCapture)
+        .filter(models.DBMonetizationCapture.id == capture_id, models.DBMonetizationCapture.reversed_at.is_(None))
+        .update(
+            {"reversed_at": datetime.now(timezone.utc).isoformat(), "reversed_by": user.email},
+            synchronize_session=False,
+        )
+    )
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This capture has already been reversed.")
+
+    site.monthly_revenue = format_money(parse_money(site.monthly_revenue) - (cap.monthly_gain or 0))
+    site.asset_value = format_money(parse_money(site.asset_value) - (cap.asset_delta or 0))
+    audit.record(db, user, "monetization_capture_reversed", target=capture_id, detail=f"gain={cap.monthly_gain} asset_delta={cap.asset_delta} site={site.id}")
+    db.commit()
+    return {
+        "status": "success",
+        "message": f"Reversed {format_money(cap.monthly_gain or 0)}/mo for '{cap.target_article}'. {site.name} now tracks {site.monthly_revenue}/mo (asset value {site.asset_value}).",
     }

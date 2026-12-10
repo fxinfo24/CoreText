@@ -214,6 +214,9 @@ class DBMonetizationCapture(Base):
     asset_delta = Column(Integer)
     captured_by = Column(String)
     captured_at = Column(String)
+    # Set when the entry is reversed; the row is kept as an audit trail and excluded from totals.
+    reversed_at = Column(String, nullable=True)
+    reversed_by = Column(String, nullable=True)
 
 
 class DBMonetizationRadar(Base):
