@@ -231,7 +231,7 @@
 .lp-mod p { color: var(--ink-2); font-size: 0.95rem; text-wrap: pretty; }
 .lp-tag { display: inline-flex; align-items: center; gap: 0.4rem; border-radius: 999px; padding: 0.18rem 0.65rem; font-family: var(--f-mono); font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; border: 1px solid var(--ink); }
 .lp-tag--live { background: var(--ink); color: var(--paper); }
-.lp-tag--sim { background: transparent; color: var(--ink-2); border-style: dashed; border-color: var(--ink-3); }
+.lp-tag--track { background: transparent; color: var(--ink-2); border-style: dashed; border-color: var(--ink-3); }
 .lp-tag--live::before { content: ''; width: 0.4rem; height: 0.4rem; border-radius: 50%; background: var(--accent-bright); }
 
 /* How it works */
@@ -290,3 +290,15 @@
   .lp-panel, .lp-panel:hover { transform: none; }
 }
 @media (prefers-reduced-motion: no-preference) { html:has(.lp) { scroll-behavior: smooth; } }
+
+/* ---------- Legal pages ---------- */
+.lp-legal { padding-block: clamp(2.5rem, 6vw, 5rem) clamp(3rem, 7vw, 6rem); }
+.lp-legal .lp-wrap { max-width: 46rem; }
+.lp-legal__title { font-size: clamp(2.2rem, 1.4rem + 3vw, 3.6rem); margin-bottom: 0.8rem; }
+.lp-legal__intro { color: var(--ink-2); font-size: 1.1rem; margin-bottom: 2.4rem; }
+.lp-legal__body section { padding-block: 1.5rem; border-top: 1px solid var(--rule); }
+.lp-legal__body h2 { font-family: var(--f-display); font-weight: 450; font-size: 1.35rem; letter-spacing: -0.015em; margin-bottom: 0.7rem; }
+.lp-legal__body p, .lp-legal__body li { color: var(--ink-2); text-wrap: pretty; }
+.lp-legal__body ul { list-style: disc; padding-left: 1.25rem; display: grid; gap: 0.5rem; }
+.lp-legal__body a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.lp-legal__body a:hover { color: var(--accent-hover); }

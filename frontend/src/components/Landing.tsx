@@ -1,25 +1,12 @@
 import React, { useEffect, useMemo } from 'react';
 import { ArrowRight, Check, Minus } from 'lucide-react';
 import './landing.css';
+import { Mark } from './Mark';
+import { CONTACT_HREF, REQUEST_HREF } from './contact';
 
 interface LandingProps {
   onEnterApp: () => void;
 }
-
-/** Optional public contact for access requests. Set VITE_CONTACT_EMAIL at build time; when absent the
- *  "Request access" button is simply not rendered (no address is hard-coded in the bundle). */
-const CONTACT_EMAIL: string = (import.meta.env.VITE_CONTACT_EMAIL as string | undefined)?.trim() ?? '';
-const REQUEST_HREF = CONTACT_EMAIL
-  ? `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('CoreText access request')}`
-  : '';
-
-const Mark: React.FC<{ size?: number }> = ({ size = 30 }) => (
-  <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-    <rect width="32" height="32" rx="8" fill="currentColor" />
-    <path d="M7 22 L13 17 L18 19.5 L25 9" fill="none" stroke="oklch(96.5% 0.012 88)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-    <circle cx="25" cy="9" r="3" fill="oklch(73% 0.17 40)" />
-  </svg>
-);
 
 /** Illustrative compounding curve: 12 months at ~8.5% monthly growth. */
 function useCurve() {
@@ -62,25 +49,25 @@ function useReveal() {
   }, []);
 }
 
-type Status = 'live' | 'sim';
+type Status = 'live' | 'track';
 const MODULES: { n: string; title: string; body: string; status: Status }[] = [
   { n: '01', title: 'Command deck', body: 'One view of every site you own: asset value, monthly revenue, authority and health. You record the figures; CoreText keeps them side by side and comparable.', status: 'live' },
   { n: '02', title: 'AI Co-Director', body: 'Ask a strategist about any site in plain language. Runs on your own OpenRouter, OpenAI or Anthropic key, so you choose the model and you own the bill.', status: 'live' },
   { n: '03', title: 'Atomization studio', body: 'Paste one article, get channel-ready drafts: newsletter, social posts, a video script and a podcast outline. You review and publish them yourself.', status: 'live' },
   { n: '04', title: 'Decision queue', body: 'A daily briefing of what needs a call, with an approve-and-track workflow so nothing sits in your head.', status: 'live' },
-  { n: '05', title: 'Monetization radar', body: 'Spot revenue opportunities per site and log the ones you take. Captured items update your tracked figures inside CoreText.', status: 'sim' },
-  { n: '06', title: 'AI-search visibility', body: 'Plan and track how ChatGPT, Perplexity and Claude cite each asset, and queue the fixes. Audits run as in-app simulations today.', status: 'sim' },
-  { n: '07', title: 'Decay shields', body: 'Flag pages likely to slide in rankings and schedule a refresh before traffic drops. Tracked in-app; no external publishing.', status: 'sim' },
-  { n: '08', title: 'Competitor intercepts', body: 'Keep rivals and trending topics on one board, and decide which to answer. Actions are logged in CoreText only.', status: 'sim' },
-  { n: '09', title: 'Hive learnings', body: 'Carry what worked on one site to the others as a recorded learning, so the whole portfolio benefits from each win.', status: 'sim' },
+  { n: '05', title: 'Monetization pipeline', body: 'Record revenue opportunities per site, then log the monthly gain you actually captured. Tracked revenue and asset value update and every entry is kept in a ledger.', status: 'live' },
+  { n: '06', title: 'AI-search visibility', body: 'Plan and track how ChatGPT, Perplexity and Claude cite each asset, and queue the fixes. You record the results; nothing is checked automatically.', status: 'track' },
+  { n: '07', title: 'Decay shields', body: 'Flag pages likely to slide in rankings and schedule a refresh before traffic drops. You track them here; nothing is published for you.', status: 'track' },
+  { n: '08', title: 'Competitor intercepts', body: 'Keep rivals and trending topics on one board, and decide which to answer. Actions are logged in CoreText only.', status: 'track' },
+  { n: '09', title: 'Hive learnings', body: 'Carry what worked on one site to the others as a recorded learning, so the whole portfolio benefits from each win.', status: 'track' },
 ];
 
 const FAQ: { q: string; a: string }[] = [
   { q: 'Can I sign up?', a: 'Not openly. Access is by single-use invitation code issued by the workspace owner. If you have a code, sign in and register; if you do not, ask whoever invited you.' },
-  { q: 'Do I need an AI API key?', a: 'The workspace runs without one, but the Co-Director and the atomization studio need a key to produce real model output. Without it you get clearly templated fallbacks. Keys are write-only in the interface, so they are never shown back to users.' },
-  { q: 'Does CoreText publish to my websites or social accounts?', a: 'No. Nothing is pushed to external systems today. Drafts and decisions live in CoreText for you to act on. The modules marked Simulated record and track actions inside the app.' },
+  { q: 'Do I need an AI API key?', a: 'The workspace runs without one, but the Co-Director and the atomization studio need a key to produce real model output. Without it you get clearly templated fallbacks. Saved keys are encrypted at rest and never shown back in the interface.' },
+  { q: 'Does CoreText publish to my websites or social accounts?', a: 'No. Nothing is pushed to external systems today. Drafts and decisions live in CoreText for you to act on, and the modules marked Tracker only record and manage items inside the app.' },
   { q: 'Does it pull my analytics and revenue automatically?', a: 'Not yet. You record each site’s figures and CoreText keeps them organized. Live data connections are not part of what ships today.' },
-  { q: 'Is my data separate from other customers’ data?', a: 'A deployment is a single shared workspace for the people the owner invites, with owner, admin and viewer roles. Per-user tenant isolation is not built, so treat it as a private team tool, not a multi-customer platform.' },
+  { q: 'Is my data separate from other customers’ data?', a: 'Each account sees only the sites it created; the workspace owner can see everything. There is no shared workspace or ownership transfer yet, so a newly invited person starts with an empty workspace.' },
   { q: 'What does it cost?', a: 'Pricing is not published. Access is invitation-only for now; the owner can tell you the terms.' },
 ];
 
@@ -213,21 +200,21 @@ export const Landing: React.FC<LandingProps> = ({ onEnterApp }) => {
                 <h2 id="inside-title" className="lp-h2">Nine modules. <em>Honestly labeled.</em></h2>
               </div>
               <p>
-                Four modules work against real data and real models today. Five are planning tools that record and track
-                decisions inside CoreText without touching your live sites. We mark which is which, so you never act on a
-                result that was only simulated.
+                Five modules work against your real data and your own AI key. Four are trackers: you record and manage items
+                in CoreText, and nothing is sent to your live sites or other tools. We mark which is which, so you never
+                mistake a record for an automated result.
               </p>
             </div>
             <div className="lp-legend" data-reveal>
-              <span><i className="lp-tag lp-tag--live">Live</i> Works on your data or your AI key</span>
-              <span><i className="lp-tag lp-tag--sim">Simulated</i> Tracked in-app; nothing is sent outside</span>
+              <span><i className="lp-tag lp-tag--live">Live</i> Works on your data or through your AI key</span>
+              <span><i className="lp-tag lp-tag--track">Tracker</i> You record and manage it here; nothing is sent outside</span>
             </div>
             <ul className="lp-mods">
               {MODULES.map((m, i) => (
                 <li key={m.n} className="lp-mod" data-reveal style={{ ['--d' as string]: `${(i % 3) * 90}ms` }}>
                   <div className="lp-mod__top lp-mono">
                     <span>{m.n}</span>
-                    <span className={`lp-tag ${m.status === 'live' ? 'lp-tag--live' : 'lp-tag--sim'}`}>{m.status === 'live' ? 'Live' : 'Simulated'}</span>
+                    <span className={`lp-tag ${m.status === 'live' ? 'lp-tag--live' : 'lp-tag--track'}`}>{m.status === 'live' ? 'Live' : 'Tracker'}</span>
                   </div>
                   <h3>{m.title}</h3>
                   <p>{m.body}</p>
@@ -280,8 +267,8 @@ export const Landing: React.FC<LandingProps> = ({ onEnterApp }) => {
                   {[
                     ['Invitation-only registration', 'Single-use, hashed codes; disposable-email domains are blocked.'],
                     ['Hardened sign-in', 'bcrypt passwords, throttled attempts, optional TOTP two-factor with single-use backup codes.'],
-                    ['Role-based access', 'Owner, admin and viewer roles enforced on the server, with an audit trail for sensitive actions.'],
-                    ['Write-only AI keys', 'Provider keys are never displayed back to users once saved.'],
+                    ['Role-based access and isolation', 'Owner, admin and viewer roles enforced on the server, per-account site isolation, and an audit trail for sensitive actions.'],
+                    ['Encrypted AI keys', 'Provider keys are encrypted at rest and never displayed back once saved.'],
                     ['Strict browser protections', 'Content-Security-Policy, frame blocking and other security headers on every response.'],
                   ].map(([t, d]) => (
                     <li key={t}><Check size={17} aria-hidden="true" /><div>{t}<span>{d}</span></div></li>
@@ -294,7 +281,7 @@ export const Landing: React.FC<LandingProps> = ({ onEnterApp }) => {
                   {[
                     ['No external publishing', 'It does not post to your sites or social accounts.'],
                     ['No automatic analytics sync', 'Figures are recorded by you, not pulled from other tools.'],
-                    ['One shared workspace', 'Per-user tenant isolation is not built, so it is a private team tool.'],
+                    ['No team sharing', 'Sites belong to the account that created them. There is no shared workspace or ownership transfer yet.'],
                     ['No compliance certifications', 'No SOC 2 or similar claims; do not store regulated data.'],
                   ].map(([t, d]) => (
                     <li key={t}><Minus size={17} aria-hidden="true" /><div>{t}<span>{d}</span></div></li>
@@ -329,7 +316,7 @@ export const Landing: React.FC<LandingProps> = ({ onEnterApp }) => {
         <section className="lp-section lp-night lp-cta" aria-labelledby="cta-title">
           <div className="lp-wrap" data-reveal>
             <h2 id="cta-title" className="lp-h2">Bring your sites <em>under one roof.</em></h2>
-            <p>Have an invitation? Sign in and open the command deck.{REQUEST_HREF ? ' No invitation yet? Ask for access.' : ' No invitation? Ask the workspace owner for a code.'}</p>
+            <p>Have an invitation? Sign in and open the command deck.{REQUEST_HREF ? ' No invitation yet? Ask for access, or write to us with any question.' : ' No invitation? Ask the workspace owner for a code.'}</p>
             <div className="lp-actions">
               <SignIn cls="lp-btn lp-btn--light" />
               {REQUEST_HREF && <a className="lp-btn lp-btn--outline-light" href={REQUEST_HREF}>Request access</a>}
@@ -345,7 +332,9 @@ export const Landing: React.FC<LandingProps> = ({ onEnterApp }) => {
             <a href="#inside">What’s inside</a>
             <a href="#trust">Security</a>
             <a href="#faq">FAQ</a>
-            <a href="#top">Back to top</a>
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
+            {CONTACT_HREF && <a href={CONTACT_HREF}>Contact</a>}
           </nav>
           <span>© 2026 CoreText</span>
         </div>
