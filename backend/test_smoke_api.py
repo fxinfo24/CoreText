@@ -122,6 +122,35 @@ def main():
             check(f"POST /monetization/capture/{rid} -> 200",
                   ctb.status_code == 200, str(ctb.status_code))
 
+        # 5b. Monetization ledger (real bookkeeping): create opportunity, capture with a user-entered amount.
+        import re as _re
+        def _dollars(txt):
+            return int(_re.sub(r"[^\d]", "", txt.split("/")[0]) or 0)
+        _before = client.get("/sites/site_fintech", headers=H).json()
+        _op0 = client.post("/monetization/site_fintech/opportunities", headers=H,
+                           json={"rec_type": "Affiliate", "target_article": "Zero projection", "recommendation": "x", "projected_monthly_gain": 0})
+        check("monetization: create opportunity -> 200", _op0.status_code == 200, _op0.text[:120])
+        _rid0 = _op0.json().get("id", "")
+        check("monetization: capture with no amount and no projection -> 422",
+              client.post(f"/monetization/capture/{_rid0}", headers=H).status_code == 422)
+        check("monetization: negative gain -> 422",
+              client.post(f"/monetization/capture/{_rid0}", headers=H, json={"monthly_gain": -5}).status_code == 422)
+        check("monetization: absurd gain -> 422",
+              client.post(f"/monetization/capture/{_rid0}", headers=H, json={"monthly_gain": 999999999}).status_code == 422)
+        _cap = client.post(f"/monetization/capture/{_rid0}", headers=H, json={"monthly_gain": 500})
+        check("monetization: capture with user amount -> 200", _cap.status_code == 200, _cap.text[:160])
+        _after = client.get("/sites/site_fintech", headers=H).json()
+        check("monetization: monthly revenue += 500",
+              _dollars(_after["monthly_revenue"]) - _dollars(_before["monthly_revenue"]) >= 500,
+              f"{_before['monthly_revenue']} -> {_after['monthly_revenue']}")
+        _ledger = client.get("/monetization/site_fintech", headers=H).json()
+        check("monetization: ledger records the capture",
+              any(c["monthly_gain"] == 500 and c["asset_delta"] == 500 * 36 for c in _ledger.get("captures", [])),
+              str(_ledger.get("captures", [])[:2]))
+        check("monetization: captured_monthly_total >= 500", _ledger.get("captured_monthly_total", 0) >= 500)
+        check("monetization: second capture of same opportunity -> 404 (no double apply)",
+              client.post(f"/monetization/capture/{_rid0}", headers=H, json={"monthly_gain": 500}).status_code == 404)
+
         # 6. chat returns an AI reply
         ch = client.post("/chat", json={"site_id": "site_fintech",
                                         "message": "transition to product reviews?"},
@@ -235,6 +264,9 @@ def main():
                   client.post("/chat", json={"site_id": "site_fintech", "message": "hi"}, headers=vh).status_code == 403)
             check("viewer POST /monetization/capture -> 403",
                   client.post("/monetization/capture/whatever", headers=vh).status_code == 403)
+            check("viewer POST /monetization opportunities -> 403",
+                  client.post("/monetization/site_fintech/opportunities", headers=vh,
+                              json={"rec_type": "a", "target_article": "b", "recommendation": "c", "projected_monthly_gain": 1}).status_code == 403)
 
         # 8. Two-Factor Authentication (TOTP) end-to-end gate behavior.
         # NOTE: SQLite-under-TestClient connection reuse can show a stale
@@ -455,6 +487,11 @@ def main():
         check("tenancy: tenant B cannot read owner's site (404)", _denied.status_code == 404, str(_denied.status_code))
         _denied2 = client.get("/briefing/site_fintech", headers=_bh)
         check("tenancy: tenant B briefing blocked (404)", _denied2.status_code == 404, str(_denied2.status_code))
+        check("tenancy: tenant B cannot add monetization opportunity to owner site (404)",
+              client.post("/monetization/site_fintech/opportunities", headers=_bh,
+                          json={"rec_type": "a", "target_article": "b", "recommendation": "c", "projected_monthly_gain": 1}).status_code == 404)
+        check("tenancy: tenant B cannot read owner monetization ledger (404)",
+              client.get("/monetization/site_fintech", headers=_bh).status_code == 404)
         _own = client.get("/sites/site_tenant_b", headers=_bh)
         check("tenancy: tenant B reads own site (200)", _own.status_code == 200, str(_own.status_code))
         # owner still sees all

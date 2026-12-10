@@ -412,3 +412,31 @@ class SiteCreate(BaseModel):
     geo_visibility_score: int = Field(default=50, ge=0, le=100)
     predictive_health_score: int = Field(default=50, ge=0, le=100)
     layer3_memory: Optional[Layer3Memory] = None
+
+
+# ---- Monetization ledger (real bookkeeping; amounts are entered by the user) ----
+class MonetizationOpportunityCreate(BaseModel):
+    rec_type: str = Field(min_length=1, max_length=80)
+    target_article: str = Field(min_length=1, max_length=200)
+    recommendation: str = Field(min_length=1, max_length=1000)
+    projected_monthly_gain: int = Field(ge=0, le=10_000_000)
+    traffic: str = Field(default="", max_length=80)
+    current_revenue: str = Field(default="", max_length=80)
+
+
+class MonetizationCaptureRequest(BaseModel):
+    monthly_gain: Optional[int] = Field(default=None, ge=0, le=10_000_000)
+
+
+class MonetizationCapture(BaseModel):
+    id: str
+    site_id: str
+    rec_type: str
+    target_article: str
+    monthly_gain: int
+    asset_delta: int
+    captured_by: Optional[str] = None
+    captured_at: str
+
+    class Config:
+        from_attributes = True

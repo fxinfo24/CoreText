@@ -203,6 +203,19 @@ class DBMonetizationRecommendation(Base):
     value_creation = Column(String)
     ctb = Column(String)
 
+class DBMonetizationCapture(Base):
+    """Ledger of monetization opportunities the user actually took (real bookkeeping)."""
+    __tablename__ = "monetization_captures"
+    id = Column(String, primary_key=True, index=True)
+    site_id = Column(String, ForeignKey("sites.id"), index=True)
+    rec_type = Column(String)
+    target_article = Column(String)
+    monthly_gain = Column(Integer)
+    asset_delta = Column(Integer)
+    captured_by = Column(String)
+    captured_at = Column(String)
+
+
 class DBMonetizationRadar(Base):
     __tablename__ = "monetization_radar"
     id = Column(String, primary_key=True, index=True)
