@@ -615,6 +615,14 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete your own account")
     if is_protected_owner(user.email):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The owner account cannot be deleted")
+    # sites.owner_id references users.id: deleting an owner would violate the FK on Postgres (500) or
+    # orphan their sites on SQLite. Make it explicit instead; the owner deletes the sites first.
+    owned = db.query(models.DBSite).filter(models.DBSite.owner_id == user.id).count()
+    if owned:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This user still owns {owned} site(s). Delete those sites first, then remove the user.",
+        )
     audit.record(db, owner, "user_deleted", target=user.id, detail=user.email)
     db.delete(user)
     db.commit()
