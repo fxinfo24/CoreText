@@ -173,6 +173,160 @@ def main():
         check("monetization: reverse unknown id -> 404",
               client.post("/monetization/captures/mc_nope/reverse", headers=H).status_code == 404)
 
+        # 5d. Decay scanner against a local fixture site (real fetching, real scoring, real SSRF guard).
+        import http.server as _hs, threading as _th, json as _json, socket
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        from app import safe_fetch as _sf, ai_engine as _ai
+        FIX = {"gone_fixed": False}
+        _today = _dt.now(_tz.utc).strftime("%Y-%m-%d")
+
+        def _page(title, modified=None, links=()):
+            ld = ('<script type="application/ld+json">{"@type":"Article","dateModified":"%s"}</script>' % modified) if modified else ""
+            a = "".join(f'<a href="{l}">x</a>' for l in links)
+            return f"<html><head><title>{title}</title>{ld}</head><body><h1>{title}</h1><p>Body text for {title}.</p>{a}</body></html>".encode()
+
+        class _FX(_hs.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self.do_GET()
+
+            def do_GET(self):
+                p = self.path
+                base = f"http://127.0.0.1:{_FX.port}"
+                if p == "/robots.txt":
+                    body, code, ct = f"User-agent: *\nDisallow: /private\nSitemap: {base}/sitemap.xml\n".encode(), 200, "text/plain"
+                elif p == "/sitemap.xml":
+                    urls = [("/old", "2023-01-01"), ("/gone", None), ("/yr", None), ("/fresh", _today), ("/private", None)]
+                    xs = "".join(f"<url><loc>{base}{u}</loc>" + (f"<lastmod>{lm}</lastmod>" if lm else "") + "</url>" for u, lm in urls)
+                    xs += "<url><loc>http://evil.example/x</loc></url>"
+                    body, code, ct = f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{xs}</urlset>'.encode(), 200, "application/xml"
+                elif p == "/old":
+                    body, code, ct = _page("Old Guide", "2023-01-01", [f"http://localhost:{_FX.port}/dead"]), 200, "text/html"
+                elif p == "/gone":
+                    body, code, ct = (_page("Gone page revived", _today), 200, "text/html") if FIX["gone_fixed"] else (b"missing", 404, "text/plain")
+                elif p == "/yr":
+                    body, code, ct = _page("Best Laptops of 2023"), 200, "text/html"
+                elif p == "/fresh":
+                    body, code, ct = _page("Fresh Page", _today), 200, "text/html"
+                elif p == "/private":
+                    body, code, ct = _page("Private Page"), 200, "text/html"
+                else:
+                    body, code, ct = b"missing", 404, "text/plain"
+                self.send_response(code)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+        _fx = _hs.ThreadingHTTPServer(("127.0.0.1", 0), _FX)
+        _FX.port = _fx.server_address[1]
+        _th.Thread(target=_fx.serve_forever, daemon=True).start()
+
+        class _FX6(_hs.ThreadingHTTPServer):
+            address_family = socket.AF_INET6   # "localhost" resolves to ::1 first on macOS
+
+        try:
+            _fx6 = _FX6(("::1", _FX.port), _FX)
+            _th.Thread(target=_fx6.serve_forever, daemon=True).start()
+        except OSError:
+            pass
+        _sf.TEST_ALLOW_IPS.update({"127.0.0.1", "::1"})
+        _sf.TEST_ALLOW_PORTS.add(_FX.port)
+        _sdb = SessionLocal()
+        _sdb.query(models.DBRateLimit).filter(models.DBRateLimit.scope.like("decay_%")).delete(synchronize_session=False)
+        _sdb.commit(); _sdb.close()
+
+        _sample = client.get("/decay/site_fintech", headers=H).json()
+        check("decay: demo rows are labelled sample", len(_sample) >= 1 and all(i["source"] == "sample" for i in _sample), str(_sample[:1])[:120])
+        _ds = client.post("/sites", headers=H, json={"name": "Decay Fixture", "niche": "x", "url": f"http://127.0.0.1:{_FX.port}"})
+        check("decay: create fixture site", _ds.status_code in (200, 201), _ds.text[:120])
+        _dsid = _ds.json()["id"]
+        _sc = client.post(f"/decay/{_dsid}/scan", headers=H)
+        check("decay: scan -> 200", _sc.status_code == 200, _sc.text[:200])
+        _scj = _sc.json() if _sc.status_code == 200 else {}
+        check("decay: discovered 5 same-host pages (other host ignored), scanned 4, robots skipped 1",
+              (_scj.get("pages_discovered"), _scj.get("pages_scanned"), _scj.get("skipped_robots")) == (5, 4, 1), str(_scj)[:200])
+        check("decay: discovery via sitemap and link check ran", _scj.get("discovery") == "sitemap" and _scj.get("links_checked", 0) >= 1, str(_scj)[:200])
+        _items = {i["url"].rsplit("/", 1)[-1]: i for i in client.get(f"/decay/{_dsid}", headers=H).json()}
+        check("decay: stale+broken-link page found (/old)", "old" in _items and {"age_24m", "broken_links"} <= {s["code"] for s in _items["old"]["signals"]}, str(_items.get("old"))[:200])
+        check("decay: dead page scored 95 -> Retire & Redirect", "gone" in _items and _items["gone"]["score"] == 95 and _items["gone"]["action_type"] == "Retire & Redirect")
+        check("decay: stale year in headline flagged (/yr)", "yr" in _items and "year_2plus" in {s["code"] for s in _items["yr"]["signals"]})
+        check("decay: fresh page not reported", "fresh" not in _items)
+        check("decay: robots-disallowed page not fetched", "private" not in _items)
+        check("decay: items are source=scan, open, listed worst first",
+              all(i["source"] == "scan" and i["status"] == "open" for i in _items.values())
+              and [i["score"] for i in client.get(f"/decay/{_dsid}", headers=H).json()] == sorted([i["score"] for i in _items.values()], reverse=True))
+        _hs_site = client.get(f"/sites/{_dsid}", headers=H).json()
+        check("decay: site health now derived from the scan (<100)", _hs_site.get("predictive_health_score", 100) < 100, str(_hs_site.get("predictive_health_score")))
+        _ls = client.get(f"/decay/{_dsid}/scan/latest", headers=H).json()
+        check("decay: latest scan summary stored", _ls and _ls["pages_scanned"] == 4 and isinstance(_ls["warnings"], list))
+
+        # recheck: fix /gone on the fixture, the re-check must verify it
+        FIX["gone_fixed"] = True
+        _rc = client.post(f"/decay/items/{_items['gone']['id']}/recheck", headers=H)
+        check("decay: recheck of a fixed page -> resolved", _rc.status_code == 200 and _rc.json()["item"]["status"] == "resolved", _rc.text[:200])
+        _rc2 = client.post(f"/decay/items/{_items['old']['id']}/recheck", headers=H)
+        check("decay: recheck of a still-stale page stays open", _rc2.status_code == 200 and _rc2.json()["item"]["status"] == "open", _rc2.text[:200])
+        FIX["gone_fixed"] = False
+
+        # handle records a decision only; a re-scan that still finds the problem reopens it
+        _hd = client.post(f"/decay/items/{_items['yr']['id']}/handle", headers=H, json={"note": "will refresh Friday"})
+        check("decay: mark handled -> 200", _hd.status_code == 200, _hd.text[:160])
+        check("decay: handling twice -> 409", client.post(f"/decay/items/{_items['yr']['id']}/handle", headers=H).status_code == 409)
+        _sc2 = client.post(f"/decay/{_dsid}/scan", headers=H)
+        _after = {i["url"].rsplit("/", 1)[-1]: i for i in client.get(f"/decay/{_dsid}", headers=H).json()}
+        check("decay: re-scan reopens a handled item that is still stale", _sc2.status_code == 200 and _after["yr"]["status"] == "open", str(_after.get("yr", {}).get("status")))
+        check("decay: re-scan reopens the page that was verified fixed (regression)", _after["gone"]["status"] == "open")
+
+        client.post(f"/decay/items/{_after['gone']['id']}/handle", headers=H, json={"note": "redirecting"})
+        FIX["gone_fixed"] = True
+        _rg = client.post(f"/decay/items/{_after['gone']['id']}/recheck", headers=H)
+        check("decay: handled page that now checks out -> verified resolved (note kept)", _rg.status_code == 200 and _rg.json()["item"]["status"] == "resolved" and _rg.json()["item"]["handled_note"] == "redirecting", _rg.text[:200])
+        FIX["gone_fixed"] = False
+
+        # AI brief: needs a key; page text is untrusted; output is stripped of markup
+        _sdb = SessionLocal(); _st = _sdb.query(models.DBUserSettings).first(); _saved = (_st.openai_api_key, _st.anthropic_api_key, _st.openrouter_api_key)
+        _st.openai_api_key = _st.anthropic_api_key = _st.openrouter_api_key = None; _sdb.commit(); _sdb.close()
+        os.environ.pop("OPENAI_API_KEY", None); os.environ.pop("ANTHROPIC_API_KEY", None); os.environ.pop("OPENROUTER_API_KEY", None)
+        _nb = client.post(f"/decay/items/{_after['yr']['id']}/brief", headers=H)
+        check("decay: brief without any AI key -> 422 with a clear message", _nb.status_code == 422 and "AI provider key" in _nb.text, _nb.text[:160])
+        _sdb = SessionLocal(); _st = _sdb.query(models.DBUserSettings).first(); _st.openai_api_key, _st.anthropic_api_key, _st.openrouter_api_key = _saved
+        _st.openai_api_key = security.encrypt_api_key("sk-test-not-real"); _sdb.commit(); _sdb.close()
+        _seen = {}
+        _real_llm = _ai._llm_text
+
+        def _fake_llm(system, user, *a, **k):
+            _seen["system"], _seen["user"] = system, user
+            return "<script>alert(1)</script>- Update the 2023 reference\n- Verify the current figure", None
+
+        _ai._llm_text = _fake_llm
+        try:
+            _br = client.post(f"/decay/items/{_after['yr']['id']}/brief", headers=H)
+        finally:
+            _ai._llm_text = _real_llm
+        check("decay: brief generated, stored and markup stripped", _br.status_code == 200 and "<" not in _br.json().get("brief", "<") and "Update the 2023 reference" in _br.json().get("brief", ""), _br.text[:200])
+        check("decay: page text is passed as delimited untrusted data", "<page>" in _seen.get("user", "") and "untrusted" in _seen.get("system", "") and "Best Laptops of 2023" in _seen.get("user", ""))
+        check("decay: brief on a sample item -> 422", client.post(f"/decay/items/{_sample[0]['id']}/brief", headers=H).status_code == 422)
+        check("decay: recheck on a sample item -> 422", client.post(f"/decay/items/{_sample[0]['id']}/recheck", headers=H).status_code == 422)
+
+        # rate limit: 3 scans per site per hour (two done above)
+        check("decay: third scan allowed", client.post(f"/decay/{_dsid}/scan", headers=H).status_code == 200)
+        check("decay: fourth scan in the hour -> 429", client.post(f"/decay/{_dsid}/scan", headers=H).status_code == 429)
+
+        # SSRF through the site URL itself
+        for _label, _u in [("cloud metadata", "http://169.254.169.254/"), ("non-web port", f"http://127.0.0.1:22/"), ("private range", "http://10.0.0.1/"), ("file scheme", "file:///etc/passwd")]:
+            _bs = client.post("/sites", headers=H, json={"name": f"SSRF {_label}", "niche": "x", "url": _u})
+            _r = client.post(f"/decay/{_bs.json()['id']}/scan", headers=H) if _bs.status_code in (200, 201) else _bs
+            check(f"decay: site URL {_label} cannot be scanned (422)", _r.status_code == 422, f"{_r.status_code} {_r.text[:120]}")
+            if _bs.status_code in (200, 201):
+                client.delete(f"/sites/{_bs.json()['id']}", headers=H)
+        _nu = client.post("/sites", headers=H, json={"name": "No URL", "niche": "x", "url": " "})
+        check("decay: blank site URL rejected at creation or scan", _nu.status_code in (400, 422) or client.post(f"/decay/{_nu.json()['id']}/scan", headers=H).status_code == 422)
+        DECAY_SITE, DECAY_ITEM = _dsid, _after["old"]["id"]
+
         # 6. chat returns an AI reply
         ch = client.post("/chat", json={"site_id": "site_fintech",
                                         "message": "transition to product reviews?"},

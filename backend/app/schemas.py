@@ -1,3 +1,4 @@
+import json
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Dict, Any, Optional, Literal
 
@@ -295,8 +296,79 @@ class DecayItem(BaseModel):
     projected_decay_date: str
     action_type: str
     reason: str
-    auto_refresh_brief: str
-    cost_est: str
+    auto_refresh_brief: Optional[str] = ""
+    cost_est: Optional[str] = ""
+    # scanner fields (demo rows keep the defaults)
+    url: Optional[str] = None
+    source: str = "sample"
+    status: str = "open"
+    score: Optional[int] = None
+    signals: List[dict] = []
+    checked_at: Optional[str] = None
+    handled_at: Optional[str] = None
+    handled_by: Optional[str] = None
+    handled_note: Optional[str] = None
+
+    @field_validator("signals", mode="before")
+    @classmethod
+    def _parse_signals(cls, v):
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                return []
+        return v if isinstance(v, list) else []
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _default_source(cls, v):
+        return v or "sample"      # rows that predate the scanner are demo data
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _default_status(cls, v):
+        return v or "open"
+
+    class Config:
+        from_attributes = True
+
+
+class DecayScanOut(BaseModel):
+    id: str
+    site_id: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    discovery: Optional[str] = None
+    pages_discovered: int = 0
+    pages_scanned: int = 0
+    skipped_budget: int = 0
+    skipped_robots: int = 0
+    links_checked: int = 0
+    opened: int = 0
+    resolved: int = 0
+    warnings: List[str] = []
+    created_by: Optional[str] = None
+
+    @field_validator("warnings", mode="before")
+    @classmethod
+    def _parse_warnings(cls, v):
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                return []
+        return v if isinstance(v, list) else []
+
+    class Config:
+        from_attributes = True
+
+
+class DecayHandleRequest(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=500)
 
 class RevenueAttribution(BaseModel):
     id: str

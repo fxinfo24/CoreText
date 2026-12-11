@@ -204,6 +204,30 @@ def _migrate_capture_reversal(db: Session):
                 logger.warning("column migration for %s failed (continuing): %s", col, e)
 
 
+def _migrate_decay_columns(db: Session):
+    """Add scanner columns to decay_items. Rows that exist before this are the seeded demo rows,
+    so they default to source='sample' (decay_scans is a new table and is made by create_all)."""
+    from sqlalchemy import inspect as _inspect, text as _text
+    inspector = _inspect(engine)
+    if "decay_items" not in inspector.get_table_names():
+        return
+    existing = set(col["name"] for col in inspector.get_columns("decay_items"))
+    needed = {
+        "url": "TEXT", "source": "TEXT DEFAULT 'sample'", "status": "TEXT DEFAULT 'open'",
+        "score": "INTEGER", "signals": "TEXT", "checked_at": "TEXT",
+        "handled_at": "TEXT", "handled_by": "TEXT", "handled_note": "TEXT",
+    }
+    for col, col_type in needed.items():
+        if col not in existing:
+            try:
+                db.execute(_text(f"ALTER TABLE decay_items ADD COLUMN {col} {col_type}"))
+                db.commit()
+                logger.info("Migrated decay_items: added column %s", col)
+            except Exception as e:
+                db.rollback()
+                logger.warning("column migration for %s failed (continuing): %s", col, e)
+
+
 def _migrate_rate_limits(db: Session):
     """Best-effort schema upgrade for rate_limits (F-19).
 
@@ -321,6 +345,7 @@ def init_database():
     _migrate_rate_limits(db)
     _migrate_site_owner(db)
     _migrate_capture_reversal(db)
+    _migrate_decay_columns(db)
     _ensure_settings_singleton(db)
     _encrypt_legacy_settings_keys(db)
     # --- Seed initial owner user (idempotent) ---

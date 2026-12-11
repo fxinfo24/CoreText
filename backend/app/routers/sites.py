@@ -146,6 +146,7 @@ def delete_site(site_id: str, db: Session = Depends(get_db), user: models.DBUser
     db.query(models.DBGeoBait).filter(models.DBGeoBait.site_id == site_id).delete()
     db.query(models.DBGeoAudit).filter(models.DBGeoAudit.site_id == site_id).delete()
     db.query(models.DBDecayItem).filter(models.DBDecayItem.site_id == site_id).delete()
+    db.query(models.DBDecayScan).filter(models.DBDecayScan.site_id == site_id).delete()
     db.query(models.DBRevenueAttribution).filter(models.DBRevenueAttribution.site_id == site_id).delete()
     db.query(models.DBMonetizationRecommendation).filter(models.DBMonetizationRecommendation.site_id == site_id).delete()
     db.query(models.DBMonetizationCapture).filter(models.DBMonetizationCapture.site_id == site_id).delete()

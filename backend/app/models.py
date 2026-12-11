@@ -179,6 +179,35 @@ class DBDecayItem(Base):
     reason = Column(Text)
     auto_refresh_brief = Column(Text)
     cost_est = Column(String)
+    # --- real scanner fields (rows created before the scanner are demo 'sample' rows) ---
+    url = Column(String, nullable=True)
+    source = Column(String, default="sample")          # 'sample' | 'scan'
+    status = Column(String, default="open")            # 'open' | 'handled' | 'resolved'
+    score = Column(Integer, nullable=True)             # 0-100 staleness score (deterministic, see decay_scan.py)
+    signals = Column(Text, nullable=True)              # JSON list of {code, points, text}
+    checked_at = Column(String, nullable=True)
+    handled_at = Column(String, nullable=True)
+    handled_by = Column(String, nullable=True)
+    handled_note = Column(Text, nullable=True)
+
+
+class DBDecayScan(Base):
+    """One row per scan run, so the UI can say exactly what was and was not checked."""
+    __tablename__ = "decay_scans"
+    id = Column(String, primary_key=True, index=True)
+    site_id = Column(String, ForeignKey("sites.id"), index=True)
+    started_at = Column(String)
+    finished_at = Column(String)
+    discovery = Column(String)                         # 'sitemap' | 'homepage'
+    pages_discovered = Column(Integer, default=0)
+    pages_scanned = Column(Integer, default=0)
+    skipped_budget = Column(Integer, default=0)
+    skipped_robots = Column(Integer, default=0)
+    links_checked = Column(Integer, default=0)
+    opened = Column(Integer, default=0)
+    resolved = Column(Integer, default=0)
+    warnings = Column(Text, nullable=True)             # JSON list of strings
+    created_by = Column(String, nullable=True)
 
 class DBRevenueAttribution(Base):
     __tablename__ = "revenue_attributions"
