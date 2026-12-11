@@ -45,6 +45,7 @@ export const App: React.FC = () => {
   const [portfoliosData, setPortfoliosData] = useState<T.ContentPortfolio[]>([]);
   const [geoData, setGeoData] = useState<any>(null);
   const [decayData, setDecayData] = useState<T.DecayItem[]>([]);
+  const [decayScan, setDecayScan] = useState<T.DecayScan | null>(null);
   const [monetizationData, setMonetizationData] = useState<any>(null);
   const [competitorsData, setCompetitorsData] = useState<any>(null);
   const [hiveData, setHiveData] = useState<T.HiveLearning[]>([]);
@@ -155,8 +156,9 @@ export const App: React.FC = () => {
         const d = await api.getGeo(siteId);
         setGeoData(d);
       } else if (tabId === 'tab_decay') {
-        const d = await api.getDecayItems(siteId);
+        const [d, ls] = await Promise.all([api.getDecayItems(siteId), api.getLatestDecayScan(siteId)]);
         setDecayData(d);
+        setDecayScan(ls);
       } else if (tabId === 'tab_monetization') {
         const d = await api.getMonetization(siteId);
         setMonetizationData(d);
@@ -238,16 +240,56 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDeployDecayShield = async (decayId: string) => {
-    const res = await api.deployDecayShield(decayId);
-    if (activeSite) {
+  const decayErr = (err: any, fallback: string) => {
+    const d = err?.response?.data?.detail;
+    setToastMessage(typeof d === 'string' ? d : fallback);
+  };
+
+  const handleDecayScan = async () => {
+    if (!activeSite) return;
+    try {
+      const scan = await api.runDecayScan(activeSite.id);
+      setDecayScan(scan);
       await fetchTabData(activeSite.id, 'tab_decay');
-      // Refresh top stats
       const updatedSite = await api.getSite(activeSite.id);
       setActiveSite(updatedSite);
-      setSites(sites.map((s) => (s.id === updatedSite.id ? updatedSite : s)));
+      setSites((prev) => prev.map((s) => (s.id === updatedSite.id ? updatedSite : s)));
+      setToastMessage(`Scanned ${scan.pages_scanned} pages: ${scan.opened} new or reopened, ${scan.resolved} resolved.`);
+    } catch (err: any) {
+      decayErr(err, 'The scan failed. Try again in a moment.');
     }
-    setToastMessage(res.message);
+  };
+
+  const handleDecayRecheck = async (id: string) => {
+    if (!activeSite) return;
+    try {
+      const { item } = await api.recheckDecayItem(id);
+      await fetchTabData(activeSite.id, 'tab_decay');
+      setToastMessage(item.status === 'resolved' ? 'Verified: the problem is gone.' : 'Re-checked: still flagged.');
+    } catch (err: any) {
+      decayErr(err, 'The re-check failed.');
+    }
+  };
+
+  const handleDecayHandle = async (id: string, note: string) => {
+    if (!activeSite) return;
+    try {
+      await api.handleDecayItem(id, note);
+      await fetchTabData(activeSite.id, 'tab_decay');
+      setToastMessage('Marked handled. Re-scan to verify it.');
+    } catch (err: any) {
+      decayErr(err, 'Could not mark it handled.');
+    }
+  };
+
+  const handleDecayBrief = async (id: string) => {
+    if (!activeSite) return;
+    try {
+      await api.generateDecayBrief(id);
+      await fetchTabData(activeSite.id, 'tab_decay');
+    } catch (err: any) {
+      decayErr(err, 'Could not generate the brief.');
+    }
   };
 
   const handleCreateOpportunity = async (payload: { rec_type: string; target_article: string; recommendation: string; projected_monthly_gain: number }) => {
@@ -441,7 +483,7 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'tab_decay' && (
-            <DecayTab items={decayData} onDeployShield={handleDeployDecayShield} />
+            <DecayTab items={decayData} scan={decayScan} siteUrl={activeSite?.url || ''} canEdit={currentUser?.role !== 'viewer'} onScan={handleDecayScan} onRecheck={handleDecayRecheck} onHandle={handleDecayHandle} onBrief={handleDecayBrief} />
           )}
 
           {activeTab === 'tab_monetization' && (

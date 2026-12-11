@@ -140,6 +140,33 @@ export interface DecayItem {
   reason: string;
   auto_refresh_brief: string;
   cost_est: string;
+  /** 'sample' = demo row, 'scan' = measured by the scanner. */
+  url?: string | null;
+  source: 'sample' | 'scan';
+  status: 'open' | 'handled' | 'resolved';
+  score?: number | null;
+  signals: { code: string; points: number; text: string }[];
+  checked_at?: string | null;
+  handled_at?: string | null;
+  handled_by?: string | null;
+  handled_note?: string | null;
+}
+
+export interface DecayScan {
+  id: string;
+  site_id: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  discovery?: string | null;
+  pages_discovered: number;
+  pages_scanned: number;
+  skipped_budget: number;
+  skipped_robots: number;
+  links_checked: number;
+  opened: number;
+  resolved: number;
+  warnings: string[];
+  created_by?: string | null;
 }
 
 export interface RevenueAttribution {

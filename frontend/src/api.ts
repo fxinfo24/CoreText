@@ -292,8 +292,27 @@ export const getDecayItems = async (siteId: string): Promise<T.DecayItem[]> => {
   return res.data;
 };
 
-export const deployDecayShield = async (decayId: string): Promise<{ status: string; message: string }> => {
-  const res = await apiClient.post(`/api/decay/shield/${decayId}`);
+export const getLatestDecayScan = async (siteId: string): Promise<T.DecayScan | null> => {
+  const res = await apiClient.get<T.DecayScan | null>(`/api/decay/${siteId}/scan/latest`);
+  return res.data || null;
+};
+
+export const runDecayScan = async (siteId: string): Promise<T.DecayScan> => {
+  const res = await apiClient.post<T.DecayScan>(`/api/decay/${siteId}/scan`, undefined, { timeout: 60000 });
+  return res.data;
+};
+
+export const recheckDecayItem = async (itemId: string): Promise<{ item: T.DecayItem }> => {
+  const res = await apiClient.post(`/api/decay/items/${itemId}/recheck`, undefined, { timeout: 30000 });
+  return res.data;
+};
+
+export const handleDecayItem = async (itemId: string, note: string): Promise<void> => {
+  await apiClient.post(`/api/decay/items/${itemId}/handle`, { note: note || null });
+};
+
+export const generateDecayBrief = async (itemId: string): Promise<{ brief: string }> => {
+  const res = await apiClient.post(`/api/decay/items/${itemId}/brief`, undefined, { timeout: 60000 });
   return res.data;
 };
 
