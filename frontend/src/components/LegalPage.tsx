@@ -30,6 +30,7 @@ const PRIVACY: Section[] = [
     'Vercel hosts the application and processes requests. Like any host, it keeps standard request logs (such as IP address, browser and time) under its own policy.',
     'Neon hosts the database where account and workspace data are stored.',
     'AI providers (OpenRouter, OpenAI or Anthropic, depending on the key configured) receive the prompts you send to the Co-Director and the content you submit for atomization. Their own terms and privacy policies apply to that content.',
+    'When you run the Decay scanner, our servers request the public pages of the website URL you registered (identifying as CoreTextBot, honouring robots.txt) and store the results: page URLs, titles, dates and findings. If you generate a refresh brief, an excerpt of that page’s text (up to 6,000 characters) is sent to your configured AI provider.',
     'Google Fonts: when you load our pages, your browser requests typefaces from Google, which discloses your IP address to Google.',
   ]] },
   { h: 'Where data is processed', p: ['Our hosting and AI providers may process data in countries other than your own, including the United States. We do not control their locations; please check their policies if this matters to you.'] },
@@ -45,7 +46,7 @@ const PRIVACY: Section[] = [
 const TERMS: Section[] = [
   { h: 'Using CoreText', p: ['CoreText is a private workspace available by invitation. By signing in or registering with an invitation code, you agree to these terms. If you do not agree, do not use the service.'] },
   { h: 'Your account', p: ['Keep your credentials secure and use two-factor authentication where possible. You are responsible for activity under your account. Tell us promptly if you suspect unauthorised access.'] },
-  { h: 'Your content', p: ['You keep ownership of the content you add. You give us permission to store and process it only to operate the service for you, including sending prompts you submit to the AI provider whose key is configured.'] },
+  { h: 'Your content', p: ['You keep ownership of the content you add. You give us permission to store and process it only to operate the service for you, including sending prompts you submit, and text excerpts of pages you ask us to analyse, to the AI provider whose key is configured. You confirm you may request the public pages of any website URL you register for scanning.'] },
   { h: 'AI output', p: ['AI-generated drafts and answers can be inaccurate, incomplete or out of date. Review everything before you rely on it or publish it. You are responsible for how you use it.'] },
   { h: 'What the features are', p: ['Several modules are trackers: you record and manage items inside CoreText, and nothing is sent to your websites, ad networks or other third-party systems. Figures such as revenue and asset value are entered by you, and asset value uses an assumed multiple, so treat them as your own bookkeeping. CoreText does not provide financial, tax, investment or legal advice.'] },
   { h: 'Acceptable use', p: [[

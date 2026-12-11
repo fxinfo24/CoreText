@@ -57,7 +57,7 @@ const MODULES: { n: string; title: string; body: string; status: Status }[] = [
   { n: '04', title: 'Decision queue', body: 'A daily briefing of what needs a call, with an approve-and-track workflow so nothing sits in your head.', status: 'live' },
   { n: '05', title: 'Monetization pipeline', body: 'Record revenue opportunities per site, then log the monthly gain you actually captured. Tracked revenue and asset value update and every entry is kept in a ledger.', status: 'live' },
   { n: '06', title: 'AI-search visibility', body: 'Plan and track how ChatGPT, Perplexity and Claude cite each asset, and queue the fixes. You record the results; nothing is checked automatically.', status: 'track' },
-  { n: '07', title: 'Decay shields', body: 'Flag pages likely to slide in rankings and schedule a refresh before traffic drops. You track them here; nothing is published for you.', status: 'track' },
+  { n: '07', title: 'Decay scanner', body: 'Scans up to 30 public pages for stale dates, outdated years, dead pages and broken links, then drafts a refresh brief. Scores are heuristics, not ranking predictions, and nothing is published for you.', status: 'live' },
   { n: '08', title: 'Competitor intercepts', body: 'Keep rivals and trending topics on one board, and decide which to answer. Actions are logged in CoreText only.', status: 'track' },
   { n: '09', title: 'Hive learnings', body: 'Carry what worked on one site to the others as a recorded learning, so the whole portfolio benefits from each win.', status: 'track' },
 ];
